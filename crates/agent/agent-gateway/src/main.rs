@@ -27,8 +27,8 @@ usage:
 
 options (defaults in parentheses):
   --http <host:port>    public HTTP address                 (127.0.0.1:8080)
-  --secret <s>          cluster secret; must match the nodes' --secret
-                                                            (agent-standalone)
+  --secret <s>          cluster secret; must match the nodes' --secret.
+                        Required unless --bind-host is loopback      (none)
   --id <n>              this gateway's node id, OUTSIDE 1..=--nodes; each node
                         must admit it with --client <n>=<host>   (100)
   --nodes <n>           the voter roster size (nodes are 1..=n)   (3)
@@ -67,9 +67,7 @@ async fn main() {
 
 async fn run(args: &[String]) -> Result<(), String> {
     let mut http = "127.0.0.1:8080".to_string();
-    // A fixed wire default, older than the node crate's rename: nodes and
-    // gateways that rely on it must keep agreeing.
-    let mut secret = "agent-standalone".to_string();
+    let mut secret: Option<String> = None;
     let mut node_id: u64 = 100;
     let mut nodes: u64 = 3;
     let mut peer_hosts: BTreeMap<NodeId, String> = BTreeMap::new();
@@ -87,7 +85,7 @@ async fn run(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("{flag} requires a value"))?;
         match flag {
             "--http" => http = value.clone(),
-            "--secret" => secret = value.clone(),
+            "--secret" => secret = Some(value.clone()),
             "--id" => node_id = parse(flag, value)?,
             "--nodes" => nodes = parse(flag, value)?,
             "--peer" => {

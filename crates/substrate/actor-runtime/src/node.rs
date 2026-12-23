@@ -63,8 +63,10 @@ pub struct NodeConfig {
     /// `peer_hosts` entry, a client's `bind_host`.
     pub advertise_host: Option<String>,
     pub port_base: u16,
-    /// The cluster secret (actor-cluster §10).
-    pub cluster_secret: String,
+    /// What every node and client of the cluster presents (actor-cluster §10).
+    /// Without one the node starts on a loopback `bind_host` only ([`listen`]),
+    /// and an empty one is an error.
+    pub cluster_secret: Option<String>,
     /// The one codec for the transport, the messages, and any store stamped
     /// with its name (entity-storage §3.2).
     pub codec: Codec,
@@ -121,10 +123,10 @@ pub async fn start(config: NodeConfig) -> Result<TcpCluster, String> {
         None => addr(&config.bind_host, node)?,
     };
 
-    let bind = addr(&config.bind_host, node)?;
-    let listener = TcpListener::bind(bind)
+    let port = node_port(config.port_base, node)?;
+    let listener = listen(&config.bind_host, port, config.cluster_secret.as_deref())
         .await
-        .map_err(|err| format!("bind transport {bind}: {err}"))?;
+        .map_err(|err| format!("transport: {err}"))?;
     let (transport, inbound) = TcpTransport::start(
         TcpConfig {
             node,
@@ -167,6 +169,39 @@ pub async fn start(config: NodeConfig) -> Result<TcpCluster, String> {
     }
     tokio::spawn(report_failure(system.clone()));
     Ok(system)
+}
+
+/// Listen on `host:port` for peers that must present `cluster_secret`. Without a
+/// secret the address must be loopback, since whoever reaches the port is let in
+/// (actor-cluster §10).
+///
+/// [`start`] opens the transport through this, and a node opens through it any
+/// other port the secret guards. The address checked is the one bound, so a name
+/// that resolves to several, or to another one later, opens nothing unchecked.
+pub async fn listen(
+    host: &str,
+    port: u16,
+    cluster_secret: Option<&str>,
+) -> Result<TcpListener, String> {
+    let addr = resolve(host, port)?;
+    match cluster_secret {
+        Some("") => {
+            return Err(
+                "the cluster secret is empty: set one, or give no --secret at all on loopback"
+                    .to_string(),
+            );
+        }
+        None if !addr.ip().is_loopback() => {
+            return Err(format!(
+                "{addr} is not loopback, and without a cluster secret whoever reaches it is let \
+                 in: give every node and gateway the same --secret, or bind to loopback"
+            ));
+        }
+        _ => {}
+    }
+    TcpListener::bind(addr)
+        .await
+        .map_err(|err| format!("bind {addr}: {err}"))
 }
 
 /// Print why this node stopped applying membership transitions, if it ever does
@@ -317,6 +352,15 @@ mod tests {
 
     /// Node 1 of `voters`, in leader mode, on a free port of the loopback.
     async fn start_one(voters: u64, peer_hosts: &[(u64, &str)]) -> Result<TcpCluster, String> {
+        start_on("127.0.0.1", Some("test"), voters, peer_hosts).await
+    }
+
+    async fn start_on(
+        bind_host: &str,
+        secret: Option<&str>,
+        voters: u64,
+        peer_hosts: &[(u64, &str)],
+    ) -> Result<TcpCluster, String> {
         let free = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let port_base = free.local_addr().expect("an address").port();
         drop(free);
@@ -328,10 +372,10 @@ mod tests {
                 .map(|&(id, host)| (NodeId::new(id), host.to_string()))
                 .collect(),
             clients: BTreeMap::new(),
-            bind_host: "127.0.0.1".to_string(),
+            bind_host: bind_host.to_string(),
             advertise_host: None,
             port_base,
-            cluster_secret: "test".to_string(),
+            cluster_secret: secret.map(str::to_string),
             codec: Codec::Json,
             events: Arc::new(()),
             encryption: Encryption::PlaintextTrusted,
@@ -358,6 +402,34 @@ mod tests {
         system.stop();
         // Its own address is what the others dial.
         assert!(start_one(1, &[(1, NOWHERE)]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_node_without_a_secret_starts_on_loopback_only() {
+        for (host, secret) in [("127.0.0.1", None), ("0.0.0.0", Some("s3cret"))] {
+            let system = start_on(host, secret, 1, &[]).await.expect(host);
+            system.stop();
+        }
+        // This node advertises loopback: the address it listens on decides.
+        let refused = start_on("0.0.0.0", None, 1, &[]).await;
+        let why = refused.err().expect("refused");
+        assert!(why.contains("0.0.0.0") && why.contains("--secret"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn only_a_loopback_address_is_listened_on_without_a_secret() {
+        let why = |host: &'static str, secret| async move {
+            listen(host, 0, secret).await.err().unwrap_or_default()
+        };
+        // Not every host has the last two, so binding them can fail.
+        for host in ["127.0.0.1", "localhost", "127.8.8.8", "::1"] {
+            assert!(!why(host, None).await.contains("not loopback"), "{host}");
+            assert!(why(host, Some("")).await.contains("empty"), "{host}");
+        }
+        for host in ["0.0.0.0", "::", "10.0.0.1", "::ffff:10.0.0.1"] {
+            assert!(why(host, None).await.contains("not loopback"), "{host}");
+            assert!(why(host, Some("")).await.contains("empty"), "{host}");
+        }
     }
 
     /// A transition from another build stops this node's view, and the reason

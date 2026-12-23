@@ -70,6 +70,7 @@ Another ingress protocol MAY replace SSH where its gateway meets this section's 
 
 - The gateway MUST reach persistent machines as a routing-only client of the `machine` type (entity §5.3), resolved through discovery (actor §3.7).
 - The gateway's node id MUST lie outside the voter roster, and each node MUST admit it explicitly.
+- The gateway presents the nodes' cluster secret, to join and to open a relay (machine §3.5). Without one it starts only when its transport listens on loopback (actor-cluster §10).
 - The gateway MUST NOT vote, and MUST NOT host an entity.
 - The gateway MUST NOT serve before the `machine` type has resolved.
 - **Stopping:** a gateway that stops MUST first refuse new connections and new attaches. It MUST then ask for the end of every attachment it holds, all at once, and MUST give up each attach in flight and ask for its end too (§3.1). It MAY give up after a bounded time, when it MUST report how many are left. A machine that still boots for an attach has the request for its end by then, and answers it once it has booted. The members of a stopped gateway are not seen to terminate, so nothing else ends its attachments (machine §5.1). Those that a gateway leaves, because it was killed or could not reach a machine, stay live until a gateway joins again under its node id.

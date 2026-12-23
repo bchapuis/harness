@@ -97,11 +97,6 @@ const BALANCE_INTERVAL: Duration = Duration::from_secs(10);
 /// segment files open, beside the group logs, connections, and blobs.
 const DESCRIPTORS: u64 = 131_072;
 
-/// The cluster secret of a loopback cluster that names none. A fixed wire
-/// default, older than the node crate's rename: nodes and gateways that rely on
-/// it must keep agreeing. It is public, so it guards nothing.
-const DEFAULT_SECRET: &str = "agent-standalone";
-
 const USAGE: &str = "\
 usage:
   agent-node node --id <n> [options]   run one cluster node
@@ -127,7 +122,8 @@ but --id, --data, --bind-host, --container-cli, --firecracker, --kernel, and
                        most this many nodes. Fixed once the cluster has data.
                                                           (64)
   --model <id>         Anthropic model id                 (claude-sonnet-4-6)
-  --secret <s>         cluster secret                     (agent-standalone)
+  --secret <s>         cluster secret, the gateways' too; required unless
+                       --bind-host is loopback            (none)
   --api-url <url>      Messages API base                  (https://api.anthropic.com)
   --mechanism <m>      the Native tier's mechanism, REQUIRED, no default:
                          container | microvm    confined `shell`, durable workspace
@@ -219,7 +215,7 @@ struct NodeOptions {
     port_base: u16,
     shards: usize,
     model_id: String,
-    secret: String,
+    secret: Option<String>,
     api_url: String,
     api_key: String,
     mechanism: Mechanism,
@@ -254,7 +250,7 @@ fn node_options(args: &[String], api_key: Option<String>) -> Result<NodeOptions,
     let mut port_base = 7401u16;
     let mut shards = DEFAULT_SHARDS;
     let mut model_id = "claude-sonnet-4-6".to_string();
-    let mut secret = DEFAULT_SECRET.to_string();
+    let mut secret = None;
     let mut api_url = "https://api.anthropic.com".to_string();
     let mut mechanism = None;
     // The flags that belong to one mechanism, as given.
@@ -283,7 +279,7 @@ fn node_options(args: &[String], api_key: Option<String>) -> Result<NodeOptions,
             "--port-base" => port_base = parse(flag, value)?,
             "--shards" => shards = parse(flag, value)?,
             "--model" => model_id = value.clone(),
-            "--secret" => secret = value.clone(),
+            "--secret" => secret = Some(value.clone()),
             "--api-url" => api_url = value.clone(),
             "--mechanism" => mechanism = Some(value.as_str()),
             "--container-image" | "--container-cli" | "--firecracker" | "--kernel"
@@ -307,15 +303,6 @@ fn node_options(args: &[String], api_key: Option<String>) -> Result<NodeOptions,
     if !peer_hosts.is_empty() && !peer_hosts.keys().eq(&roster) {
         return Err(format!(
             "--peer must name every node in 1..={nodes}, this one included, and no other"
-        ));
-    }
-    if secret.is_empty() {
-        return Err("--secret is empty".to_string());
-    }
-    if secret == DEFAULT_SECRET && !is_loopback(&bind_host) {
-        return Err(format!(
-            "--bind-host {bind_host} needs a --secret of its own: the default is public, and \
-             whoever presents it joins the cluster"
         ));
     }
     let api_key = api_key
@@ -385,11 +372,6 @@ fn read_mechanism(
         )),
         None => Ok(mechanism),
     }
-}
-
-fn is_loopback(host: &str) -> bool {
-    let ip = host.parse::<std::net::IpAddr>();
-    host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Raise this process's descriptor limit to [`DESCRIPTORS`], or as near as the
@@ -700,24 +682,11 @@ mod tests {
     }
 
     #[test]
-    fn the_public_secret_stays_on_loopback() {
-        for host in ["127.0.0.1", "::1", "localhost"] {
-            assert!(options(&format!("--bind-host {host}")).is_ok(), "{host}");
-        }
-        for host in ["0.0.0.0", "10.0.0.1", "::", "node-1"] {
-            refused(&format!("--bind-host {host}"), "needs a --secret");
-            assert!(options(&format!("--bind-host {host} --secret s")).is_ok());
-        }
-    }
-
-    #[test]
-    fn an_empty_credential_is_refused() {
-        let args = ["--id", "1", "--mechanism", "none", "--secret", ""].map(String::from);
-        let key = || Some("sk-test".to_string());
-        assert!(node_options(&args, key()).is_err_and(|e| e.contains("--secret is empty")));
-        assert!(node_options(&args[..4], key()).is_ok());
+    fn an_empty_api_key_is_refused() {
+        let args = ["--id", "1", "--mechanism", "none"].map(String::from);
+        assert!(node_options(&args, Some("sk-test".to_string())).is_ok());
         for key in [None, Some(String::new()), Some(" ".to_string())] {
-            let refused = node_options(&args[..4], key);
+            let refused = node_options(&args, key);
             assert!(refused.is_err_and(|e| e.contains("ANTHROPIC_API_KEY")));
         }
     }

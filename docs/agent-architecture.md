@@ -364,6 +364,6 @@ This section is for an operator. Three or more `agent-node` nodes form the clust
 
 One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses agent entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
 
-The nodes and the gateways speak over the actor transport, TCP with optional mutual TLS. Figure 11 draws these processes and a request's way across them (§3.3).
+The nodes and the gateways speak over the actor transport, TCP with optional mutual TLS. They share one cluster secret, set with `--secret`, and refuse a process that presents another or none. Without a secret, a node or a gateway starts only when it listens on loopback, as in the demo. Figure 11 draws these processes and a request's way across them (§3.3).
 
 An operator has three guides: [standalone-deployment](standalone-deployment.md) for the agent cluster on one host, [k8s](../k8s/README.md) for a Kubernetes StatefulSet, and [systemd](../deploy/systemd/README.md) for bare metal.

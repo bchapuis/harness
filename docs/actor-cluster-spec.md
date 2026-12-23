@@ -21,7 +21,7 @@ It builds on [actor](actor-spec.md) and on [compatibility](compatibility-spec.md
 
 - **Association:** the authenticated, version-checked channel between two nodes, established by a handshake (§4), over which frames flow.
 - **Frame:** one unit of the wire vocabulary every node speaks (§8). The **wire version** names the vocabulary.
-- **Cluster secret:** a value the nodes of one cluster share and compare in the handshake (§10).
+- **Cluster secret:** a value the nodes of one cluster share and compare in the handshake. A cluster on loopback can go without one (§10).
 - **Member:** a node in the cluster's membership. Each member has a **state** on the ladder of §5.1, possibly the reversible **draining** cordon, and a **reachability**: reachable, suspect, or unreachable.
 - **View:** a node's local record of the membership, one entry per member: its node id, state, **incarnation** (a counter that orders reachability claims about the member), and authority stamp. A **digest** is a view as a frame carries it.
 - **Serving set:** every member of a view, this node included, that is up and not confirmed unreachable.
@@ -326,3 +326,5 @@ The actor catalog (actor §12) holds these rows, defined in this specification: 
 1. **Transport security.** Associations SHOULD support mutual TLS, and node identity SHOULD bind to a verified certificate.
 2. **Authentication and authorization.** The handshake SHOULD authenticate the peer and MAY enforce an allowlist of node identities. A cluster secret guards against accidental association across clusters, not an on-path adversary: on an unencrypted association anyone who sees one handshake can join. Per-envelope authorization is the authorizer's (§3.6). A transport MUST bound the handshakes it leaves unfinished at once and the time each can take, because anyone who reaches the port can start one.
 3. **Encryption is a stated choice.** A deployment's configuration MUST make a plaintext association an explicit choice, never the result of omitting TLS material.
+4. **No secret off loopback.** A node without a cluster secret MUST refuse to start unless it listens on a loopback address: one in `127.0.0.0/8`, or `::1`. A wildcard address, `0.0.0.0` or `::`, is not loopback, and a name counts as the address it resolves to. The address the node listens on decides, whatever address it advertises and whether or not its associations are encrypted. Every other listener the secret guards MUST follow the same rule. A node MUST refuse to start with an empty secret, on loopback too, and there is no default secret.
+5. **An absent secret is compared too.** Two nodes without a secret accept each other. A node with one MUST refuse a peer that presents none, and a node without one MUST refuse a peer that presents one. The handshake carries an absent secret as an empty one.

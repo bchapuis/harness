@@ -56,7 +56,7 @@ systemctl enable --now agent-node
 
 Then, on the gateway machine, the same with `agent-gateway.service` and `agent-gateway.env.example`, plus `/etc/agent/tokens`.
 
-Generate the cluster secret once and distribute it: `openssl rand -hex 32`.
+Generate the cluster secret once, `openssl rand -hex 32`, and set it as `AGENT_SECRET` in the env file of every node and gateway. The examples leave it empty, and neither binary starts on an empty secret.
 
 ## What must agree cluster-wide
 

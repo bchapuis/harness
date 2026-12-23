@@ -81,7 +81,7 @@ fn config(node: NodeId, peers: &BTreeMap<NodeId, SocketAddr>) -> TcpConfig {
         advertise_addr: peers[&node],
         peers: peers.clone(),
         codec: Codec::Json,
-        cluster_secret: SECRET.to_string(),
+        cluster_secret: Some(SECRET.to_string()),
         allowlist: None,
         encryption: Encryption::PlaintextTrusted,
     }
@@ -408,7 +408,20 @@ async fn assert_refused(tune_a: impl FnOnce(&mut TcpConfig), tune_b: impl FnOnce
 
 #[tokio::test]
 async fn a_wrong_cluster_secret_is_rejected() {
-    assert_refused(|_| {}, |b| b.cluster_secret = "another".to_string()).await;
+    assert_refused(|_| {}, |b| b.cluster_secret = Some("another".to_string())).await;
+}
+
+#[tokio::test]
+async fn a_node_with_a_secret_and_one_without_refuse_each_other() {
+    assert_refused(|_| {}, |b| b.cluster_secret = None).await;
+    assert_refused(|a| a.cluster_secret = None, |_| {}).await;
+}
+
+#[tokio::test]
+async fn two_nodes_without_a_secret_associate() {
+    let without = |config: &mut TcpConfig| config.cluster_secret = None;
+    let (a, b) = pair_with(without, without, fixed()).await;
+    assert_eq!(greet(&a, &b, "world").await, hello("world"));
 }
 
 #[tokio::test]

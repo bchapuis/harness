@@ -18,7 +18,10 @@ echo "▸ building"
 cargo build -q -p agent-node -p agent-gateway
 BIN=target/debug/agent-node
 GATEWAY_BIN=target/debug/agent-gateway
-SECRET=${AGENT_SECRET:-agent-standalone}
+# Every port here is on loopback, where a cluster needs no secret. Below,
+# `${a[@]+…}`: bash 3.2, which macOS ships, treats an empty array as unset.
+SECRET=()
+if [ -n "${AGENT_SECRET:-}" ]; then SECRET=(--secret "$AGENT_SECRET"); fi
 # Outside the voter roster 1..=3; each node admits it with --client.
 GATEWAY_ID=${AGENT_GATEWAY_ID:-100}
 DATA=${AGENT_DATA:-./agent-data}
@@ -55,8 +58,8 @@ trap cleanup EXIT INT TERM
 echo "▸ booting three nodes (logs in $DATA/node*.log)"
 for i in 1 2 3; do
   "$BIN" node --id "$i" --data "$DATA/node$i" --api-url "$API_URL" \
-    --mechanism container --container-image "$IMAGE" --secret "$SECRET" \
-    --client "$GATEWAY_ID=127.0.0.1" \
+    --mechanism container --container-image "$IMAGE" \
+    --client "$GATEWAY_ID=127.0.0.1" ${SECRET[@]+"${SECRET[@]}"} \
     > "$DATA/node$i.log" 2>&1 &
   PIDS+=($!)
 done
@@ -67,8 +70,8 @@ for i in 0 1 2; do
 done
 
 echo "▸ starting the HTTP gateway on 127.0.0.1:8080 (logs in $DATA/gateway.log)"
-"$GATEWAY_BIN" --http 127.0.0.1:8080 --secret "$SECRET" \
-  --id "$GATEWAY_ID" --nodes 3 \
+"$GATEWAY_BIN" --http 127.0.0.1:8080 \
+  --id "$GATEWAY_ID" --nodes 3 ${SECRET[@]+"${SECRET[@]}"} \
   > "$DATA/gateway.log" 2>&1 &
 PIDS+=($!)
 until (echo > "/dev/tcp/127.0.0.1/8080") 2>/dev/null; do sleep 0.2; done

@@ -84,7 +84,7 @@ async fn node(id: u64, tls: TlsConfig) -> Result<TcpCluster, String> {
         bind_host: "127.0.0.1".to_string(),
         advertise_host: None,
         port_base: 7000,
-        cluster_secret: "example".to_string(),
+        cluster_secret: Some("example".to_string()),
         codec: Codec::Json,
         events: Arc::new(()),
         encryption: Encryption::MutualTls(tls),
