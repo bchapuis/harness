@@ -80,7 +80,7 @@ pub trait Entity: Sized + Send + 'static {
     type Event: SerializationRequirement;
 
     /// `()` for none, or a tuple of built-in facets such as `(Kv, Workspace)`.
-    type Facets: FacetSet;
+    type Facets: FacetSet<Self>;
 
     /// The type name. Explicit because a derived one would not survive a rename.
     const ENTITY_TYPE: &'static str;
@@ -113,12 +113,6 @@ pub trait Entity: Sized + Send + 'static {
     fn can_hibernate(&self, _state: &Self::State) -> bool {
         true
     }
-
-    /// Runs when the durable alarm is due (§4). The first batch it commits clears
-    /// the alarm, unless it set the next one before.
-    fn on_alarm(&mut self, _ctx: &mut EntityCtx<Self>) -> impl Future<Output = ()> + Send {
-        async {}
-    }
 }
 
 /// An entity's behavior for one command type (entity §3.1, §4).
@@ -137,16 +131,20 @@ pub trait EntityHandler<M: Message>: Entity {
     ) -> impl Future<Output = M::Reply> + Send;
 }
 
-/// How a host hands an entity the termination of an actor it watches. Taken
-/// where the watch is made, which is where the entity is known to handle one.
-pub(crate) type DeliverTerminated<G> =
-    for<'a> fn(&'a mut G, Terminated, &'a mut EntityCtx<G>) -> BoxFuture<'a, ()>;
+/// How a host hands an entity a message that no caller sent: a due alarm, or the
+/// termination of an actor it watches. Taken where the entity is known to
+/// handle one, which is where it declares the alarm facet or makes the watch.
+pub(crate) type Deliver<G, M> = for<'a> fn(&'a mut G, M, &'a mut EntityCtx<G>) -> BoxFuture<'a, ()>;
 
-fn deliver_terminated<'a, G: EntityHandler<Terminated>>(
+pub(crate) fn deliver<'a, G, M>(
     entity: &'a mut G,
-    msg: Terminated,
+    msg: M,
     ctx: &'a mut EntityCtx<G>,
-) -> BoxFuture<'a, ()> {
+) -> BoxFuture<'a, ()>
+where
+    G: EntityHandler<M>,
+    M: Message<Reply = ()>,
+{
     entity.handle(msg, ctx).boxed()
 }
 
@@ -194,7 +192,7 @@ impl<G: Entity> HookCtx<G> {
             .watches
             .lock()
             .expect("watch queue lock")
-            .push((target.clone(), deliver_terminated::<G>));
+            .push((target.clone(), deliver::<G, Terminated>));
     }
 
     /// The entity's content-addressed blob area, on its shard's replicas.

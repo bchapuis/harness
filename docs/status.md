@@ -71,7 +71,6 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Workspace size:** files are not faulted in on first access: an activation fetches the whole tree before the first command. File times do not survive a guest round trip, so a capture after one rereads every file.
 - **Superseded contents:** an activation keeps every blob it put or replayed as a root until it ends (entity-facets §5.1), so the old contents of a file rewritten by each capture are reclaimed only by a collection of the next activation.
 - **Blob puts in flight:** no test holds a snapshot's blob puts to their overlap or to its bound. The test that priced them in round trips drove the disk facet and was removed with it.
-- **The alarm decision:** an entity type without the alarm facet can implement the alarm decision, which is then never called (entity §4).
 
 ## 9. Workflow
 

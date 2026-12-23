@@ -22,6 +22,9 @@ use serde::Serialize;
 use crate::blob::BlobId;
 use crate::blob::EntityBlobs;
 use crate::blob::PendingRoots;
+use crate::entity::Deliver;
+use crate::entity::Entity;
+use crate::facet::alarm::AlarmDue;
 use crate::facet::blob_io::RootSet;
 
 /// The record tag of facet 0, the entity's own events.
@@ -339,16 +342,28 @@ pub trait Facet: Send + Sync + 'static {
     fn stage_clear_alarm(_stage: &mut Self::Stage) {}
 }
 
+/// What a facet asks of an entity `G` that declares it (entity-facets §3.2). Only
+/// the alarm facet asks anything: that `G` handles a due alarm.
+pub trait FacetOf<G: Entity>: Facet {
+    /// How the host hands `G` a due alarm; `None` for a facet with no deadline.
+    const ALARM: Option<Deliver<G, AlarmDue>> = None;
+}
+
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a set of facets",
     note = "`Entity::Facets` is `()` or a tuple of one to four of the built-in facets"
 )]
-/// An entity's facets (entity-facets §3.2): `()`, or a tuple of up to four distinct
-/// facets such as `(Kv, Alarm)`. It has no method an author calls and no
-/// implementation outside this crate.
-pub trait FacetSet: FacetSeams {}
+/// The facets an entity `G` can declare (entity-facets §3.2): `()`, or a tuple of up
+/// to four distinct facets such as `(Kv, Alarm)`. It has no method an author calls
+/// and no implementation outside this crate.
+pub trait FacetSet<G: Entity>: FacetSeams {
+    /// The declared facets' [`FacetOf::ALARM`], if the alarm facet is one.
+    const ALARM: Option<Deliver<G, AlarmDue>>;
+}
 
-impl<FS: FacetSeams> FacetSet for FS {}
+impl<G: Entity> FacetSet<G> for () {
+    const ALARM: Option<Deliver<G, AlarmDue>> = None;
+}
 
 /// The host's side of a facet set (entity-facets §3.1): each method applies
 /// [`Facet`]'s to every member in tuple order.
@@ -452,6 +467,16 @@ impl FacetSeams for () {
 // One `impl` per arity, because a tuple index must be a literal token.
 macro_rules! facet_set_tuple {
     ($(($T:ident, $i:tt)),+) => {
+        impl<G: Entity, $($T: FacetOf<G>),+> FacetSet<G> for ($($T,)+) {
+            const ALARM: Option<Deliver<G, AlarmDue>> = {
+                let mut alarm = None;
+                $(if let Some(deliver) = $T::ALARM {
+                    alarm = Some(deliver);
+                })+
+                alarm
+            };
+        }
+
         impl<$($T: Facet),+> FacetSeams for ($($T,)+) {
             type Forms = ($($T::Form,)+);
             type Stages = ($($T::Stage,)+);
@@ -582,7 +607,7 @@ pub struct There<I>(PhantomData<I>);
 /// Proof that a facet set holds `F`, at position `I`, so an accessor compiles
 /// only for an entity that declares its facet (entity-facets §3.2). Callers leave `I`
 /// inferred.
-pub trait HasFacet<F: Facet, I>: FacetSet {
+pub trait HasFacet<F: Facet, I>: FacetSeams {
     fn form(forms: &Self::Forms) -> &F::Form;
     fn stage_mut(stages: &mut Self::Stages) -> &mut F::Stage;
 }
@@ -614,7 +639,7 @@ has_facet!((A, B, C, D), D, 3, There<There<There<Here>>>);
 /// The host's facet state, shared with the [`EntityCtx`](crate::EntityCtx)
 /// accessors. No lock is held across an await: async work runs on a clone of
 /// the forms. `stages` is `Some` only while a command is being decided.
-pub(crate) struct FacetCell<FS: FacetSet> {
+pub(crate) struct FacetCell<FS: FacetSeams> {
     forms: Mutex<FS::Forms>,
     stages: Mutex<Option<FS::Stages>>,
     /// Facet 0's roots, the chunks of the latest snapshot's state. Kept here
@@ -625,7 +650,7 @@ pub(crate) struct FacetCell<FS: FacetSet> {
     pending_roots: Arc<PendingRoots>,
 }
 
-impl<FS: FacetSet> FacetCell<FS> {
+impl<FS: FacetSeams> FacetCell<FS> {
     pub(crate) fn new() -> FacetCell<FS> {
         let mut seen = BTreeSet::new();
         for &tag in FS::TAGS {

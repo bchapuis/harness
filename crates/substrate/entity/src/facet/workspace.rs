@@ -39,6 +39,7 @@ use crate::facet::seam::Facet;
 use crate::facet::seam::FacetCell;
 use crate::facet::seam::FacetEnv;
 use crate::facet::seam::FacetError;
+use crate::facet::seam::FacetOf;
 use crate::facet::seam::HasFacet;
 use crate::facet::seam::decode_payload;
 use crate::facet::seam::encode_payload;
@@ -325,6 +326,8 @@ impl WorkspaceStage {
         self.records.push(RECORD.stamp(&encode_payload(record)));
     }
 }
+
+impl<G: Entity, X: Exclusions> FacetOf<G> for Workspace<X> {}
 
 impl<X: Exclusions> Facet for Workspace<X> {
     const TAG: u8 = 2;

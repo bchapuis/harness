@@ -15,6 +15,7 @@ use entity::EntityCtx;
 use entity::EntityHandler;
 use entity::EntitySystem;
 use entity::facet::Alarm;
+use entity::facet::AlarmDue;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -58,8 +59,10 @@ impl<S: EntitySystem> Entity for Timer<S> {
         r.accept::<Arm>();
         r.accept::<ReadFired>();
     }
+}
 
-    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
+impl<S: EntitySystem> EntityHandler<AlarmDue> for Timer<S> {
+    async fn handle(&mut self, _msg: AlarmDue, ctx: &mut EntityCtx<Self>) {
         ctx.persist([TimerEvent::Fired]).await;
     }
 }

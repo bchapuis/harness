@@ -203,6 +203,7 @@ At most one pending deadline per entity.
 | set after | a duration | stages a deadline that long after the system's current time |
 | clear | | stages the deadline's removal |
 
+- A type that declares the alarm facet MUST handle `entity.AlarmDue` (§6.2), and one that does not is refused at build time (entity §3.1). Only the runtime sends that command, once a deadline is due.
 - A due deadline, at once if past, runs the alarm decision through entity §6, whose batch clears it unless the decision sets a new one; a failed commit leaves it pending (**E21**).
 - A deadline that a later set or clear replaced MUST NOT run the alarm decision.
 - A consumer that needs its alarm again MUST set it in the alarm decision, before its handler's first persist. One set later commits apart from the clear, and an activation that ends between the two leaves the entity with no alarm.
@@ -253,6 +254,7 @@ A retired tag MUST NOT be assigned again: a journal written while its facet exis
 | Name | Kind | Meaning |
 |---|---|---|
 | `entity.StepDone` | command | a step's result returning to its entity: the step id and the encoded result (§5.5) |
+| `entity.AlarmDue` | command | the entity's deadline is due (§5.4); never sent between nodes |
 | `entity.AlarmIndex` | entity type | the alarm index (§5.4): one entity per hosted type and shard, keyed by the type name, `/`, and the shard index in decimal |
 | `entity.SyncAlarm` | command | a target entity's deadline, or its absence, as of a head of the target's journal |
 | `entity.ReadDueAlarms` | command | the registered entities whose deadline is at or before an instant; a read |

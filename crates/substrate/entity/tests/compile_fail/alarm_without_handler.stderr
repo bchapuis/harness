@@ -1,0 +1,24 @@
+error[E0277]: the trait bound `Sleeper: EntityHandler<AlarmDue>` is not satisfied
+  --> tests/compile_fail/alarm_without_handler.rs:16:19
+   |
+16 |     type Facets = (Kv, Alarm);
+   |                   ^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `EntityHandler<AlarmDue>` is not implemented for `Sleeper`
+  --> tests/compile_fail/alarm_without_handler.rs:10:1
+   |
+10 | struct Sleeper;
+   | ^^^^^^^^^^^^^^
+   = help: the following other types implement trait `FacetSet<G>`:
+             ()
+             (A, B)
+             (A, B, C)
+             (A, B, C, D)
+             (A,)
+   = note: required for `Alarm` to implement `facet::seam::FacetOf<Sleeper>`
+   = note: required for `(Kv, Alarm)` to implement `FacetSet<Sleeper>`
+note: required by a bound in `entity::Entity::Facets`
+  --> src/entity.rs
+   |
+   |     type Facets: FacetSet<Self>;
+   |                  ^^^^^^^^^^^^^^ required by this bound in `Entity::Facets`

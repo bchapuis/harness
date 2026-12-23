@@ -34,6 +34,7 @@ use crate::facet::seam::Facet;
 use crate::facet::seam::FacetCell;
 use crate::facet::seam::FacetEnv;
 use crate::facet::seam::FacetError;
+use crate::facet::seam::FacetOf;
 use crate::facet::seam::HasFacet;
 use crate::facet::seam::decode_payload;
 use crate::facet::seam::encode_payload;
@@ -535,6 +536,8 @@ impl SqlForm {
 pub struct SqlStage {
     delta: Option<Vec<u8>>,
 }
+
+impl<G: Entity, B: SqlBounds> FacetOf<G> for Sql<B> {}
 
 impl<B: SqlBounds> Facet for Sql<B> {
     const TAG: u8 = 3;

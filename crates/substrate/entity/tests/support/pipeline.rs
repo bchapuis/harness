@@ -24,6 +24,7 @@ use entity::EntityHandler;
 use entity::EntitySystem;
 use entity::HookCtx;
 use entity::facet::Alarm;
+use entity::facet::AlarmDue;
 use entity::facet::LaunchGuard;
 use entity::facet::StepDone;
 use entity::facet::StepId;
@@ -35,7 +36,7 @@ pub const PIPELINE_TYPE: &str = "test.Pipeline";
 
 /// The memoized effect the write-once check reads.
 pub const STEP_FETCH: StepId = 0;
-/// The sleep gate `on_alarm` records.
+/// The sleep gate a due alarm records.
 pub const STEP_WOKE: StepId = 1;
 /// A second effect, over the fetched value.
 pub const STEP_DOUBLE: StepId = 2;
@@ -256,13 +257,15 @@ impl<S: EntitySystem> Entity for Pipeline<S> {
         Ok(())
     }
 
-    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
-        ctx.steps().record(STEP_WOKE, &());
-        self.schedule_drive(ctx);
-    }
-
     fn can_hibernate(&self, state: &PipelineState) -> bool {
         self.cfg.hibernate_mid_workflow || state.finished.is_some()
+    }
+}
+
+impl<S: EntitySystem> EntityHandler<AlarmDue> for Pipeline<S> {
+    async fn handle(&mut self, _msg: AlarmDue, ctx: &mut EntityCtx<Self>) {
+        ctx.steps().record(STEP_WOKE, &());
+        self.schedule_drive(ctx);
     }
 }
 

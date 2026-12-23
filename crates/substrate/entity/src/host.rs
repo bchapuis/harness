@@ -34,7 +34,7 @@ use crate::activator::Activator;
 use crate::blob::EntityBlobs;
 use crate::cluster::shard_map::ShardMapSource;
 use crate::config::EntityConfig;
-use crate::entity::DeliverTerminated;
+use crate::entity::Deliver;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::entity::EntityHandler;
@@ -47,6 +47,7 @@ use crate::facet::seam::EVENT_TAG;
 use crate::facet::seam::FacetCell;
 use crate::facet::seam::FacetEnv;
 use crate::facet::seam::FacetSeams;
+use crate::facet::seam::FacetSet;
 use crate::facet::seam::StatePayload;
 use crate::facet::seam::split_record;
 use crate::facet::seam::tag_record;
@@ -59,6 +60,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
 
+use crate::facet::alarm::AlarmDue;
 use crate::facet::alarm_index::AlarmWiring;
 use crate::journal::AppendOutcome;
 use crate::journal::DynEntityJournal;
@@ -102,13 +104,13 @@ impl Message for CheckIdle {
 /// The alarm timer's tick. One from a timer that a sooner deadline superseded
 /// carries a stale `epoch` and is ignored.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct AlarmDue {
+pub(crate) struct AlarmTimer {
     epoch: u64,
 }
 
-impl Message for AlarmDue {
+impl Message for AlarmTimer {
     type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("entity.AlarmDue");
+    const MANIFEST: Manifest = Manifest::new("entity.AlarmTimer");
 }
 
 /// The outcome of one alarm-index registration, posted back to the host.
@@ -240,7 +242,7 @@ pub(crate) struct Activation<G: Entity> {
     pub(crate) journal: Arc<dyn DynEntityJournal>,
     pub(crate) facets: Arc<FacetCell<G::Facets>>,
     /// Watches the entity requested, installed as the decision or hook ends.
-    pub(crate) watches: std::sync::Mutex<Vec<(ActorId, DeliverTerminated<G>)>>,
+    pub(crate) watches: std::sync::Mutex<Vec<(ActorId, Deliver<G, Terminated>)>>,
     /// The compactions a decision requested (entity-storage §8), each answered
     /// after it: dropping one answers that nothing was compacted.
     pub(crate) compactions: std::sync::Mutex<Vec<oneshot::Sender<bool>>>,
@@ -273,7 +275,7 @@ struct Core<G: Entity> {
     /// The default while a handler or hook runs, which has the state.
     state: G::State,
     /// Set by the first watch, before which no termination arrives.
-    terminated: Option<DeliverTerminated<G>>,
+    terminated: Option<Deliver<G, Terminated>>,
     /// Set only from journal returns (**E3**).
     head: Seq,
     committed: CommittedCell,
@@ -716,7 +718,7 @@ impl<G: Entity> Core<G> {
         let sleep = ctx.system().sleep(delay);
         ctx.system().launch(Box::pin(async move {
             sleep.await;
-            let _ = me.tell(AlarmDue { epoch }).await;
+            let _ = me.tell(AlarmTimer { epoch }).await;
         }));
     }
 
@@ -1183,27 +1185,28 @@ impl<G: Entity> Handler<Subscribe<G>> for Host<G> {
     }
 }
 
-impl<G: Entity> Handler<AlarmDue> for Host<G> {
-    async fn handle(&mut self, msg: AlarmDue, ctx: &Ctx<Host<G>>) {
+impl<G: Entity> Handler<AlarmTimer> for Host<G> {
+    async fn handle(&mut self, msg: AlarmTimer, ctx: &Ctx<Host<G>>) {
         if msg.epoch != self.core.alarm_epoch {
             return;
         }
         self.core.alarm_timer = None;
         let now = ctx.system().now();
-        match self.core.activation.facets.alarm_due() {
-            // A failed commit steps down; the next activation re-arms.
-            Some(nanos) if actor::Instant::from_nanos(nanos) <= now => {
-                let _ = self
-                    .run_handler(ctx, false, |entity, ectx| {
-                        // Consume on fire, unless `on_alarm` re-arms.
-                        ectx.facet_cell().clear_alarm_stage();
-                        entity.on_alarm(ectx).boxed()
-                    })
-                    .await;
-            }
-            Some(_) => self.core.arm_alarm(ctx),
-            None => {}
+        let Some(nanos) = self.core.activation.facets.alarm_due() else {
+            return;
+        };
+        if actor::Instant::from_nanos(nanos) > now {
+            return self.core.arm_alarm(ctx);
         }
+        let deliver = <G::Facets as FacetSet<G>>::ALARM.expect("only the alarm facet is ever due");
+        // A failed commit steps down; the next activation re-arms.
+        let _ = self
+            .run_handler(ctx, false, |entity, ectx| {
+                // Consume on fire, unless the handler re-arms.
+                ectx.facet_cell().clear_alarm_stage();
+                deliver(entity, AlarmDue, ectx)
+            })
+            .await;
     }
 }
 

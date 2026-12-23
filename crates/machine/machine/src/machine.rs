@@ -32,6 +32,7 @@ use entity::EntityRegistry;
 use entity::EntitySystem;
 use entity::HookCtx;
 use entity::facet::Alarm;
+use entity::facet::AlarmDue;
 use entity::facet::BlobId;
 use entity::facet::Exclusions;
 use entity::facet::Workspace;
@@ -516,8 +517,10 @@ impl<S: EntitySystem> Entity for Machine<S> {
     async fn stopped(&mut self, _ctx: &HookCtx<Self>) {
         self.stop_running().await;
     }
+}
 
-    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
+impl<S: EntitySystem> EntityHandler<AlarmDue> for Machine<S> {
+    async fn handle(&mut self, _msg: AlarmDue, ctx: &mut EntityCtx<Self>) {
         let now = ctx.system().now();
         let state = ctx.state();
         if state.attachments.is_empty() {

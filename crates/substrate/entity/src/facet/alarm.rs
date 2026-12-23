@@ -1,5 +1,5 @@
 //! The alarm facet (entity-facets §5.4): at most one durable deadline per entity,
-//! which runs [`on_alarm`](crate::Entity::on_alarm) when due.
+//! which the entity handles as [`AlarmDue`].
 //!
 //! The folded deadline is the source of truth; the host arms a timer from it,
 //! and the [`AlarmIndex`](crate::facet::alarm_index::AlarmIndex) wakes a non-resident
@@ -10,28 +10,50 @@ use std::time::Duration;
 
 use actor::ActorSystem;
 use actor::Instant;
+use actor::Manifest;
+use actor::Message;
 use serde::Deserialize;
 use serde::Serialize;
 
 use crate::blob::BlobId;
+use crate::entity::Deliver;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
+use crate::entity::EntityHandler;
+use crate::entity::deliver;
 use crate::facet::seam::Facet;
 use crate::facet::seam::FacetCell;
 use crate::facet::seam::FacetEnv;
 use crate::facet::seam::FacetError;
-use crate::facet::seam::FacetSeams;
+use crate::facet::seam::FacetOf;
+use crate::facet::seam::FacetSet;
 use crate::facet::seam::HasFacet;
 use crate::facet::seam::decode_payload;
 use crate::facet::seam::encode_payload;
 
-/// The alarm facet marker: declare `type Facets = (Alarm, …)` and use
-/// [`EntityCtx::alarm`](crate::EntityCtx::alarm).
+/// The alarm facet marker: declare `type Facets = (Alarm, …)`, set the alarm
+/// through [`EntityCtx::alarm`](crate::EntityCtx::alarm), and handle [`AlarmDue`]:
+/// an entity that declares the facet and has no handler does not compile.
 pub struct Alarm;
+
+/// The entity's alarm is due (entity-facets §5.4). The first batch its handler
+/// commits clears the alarm, unless the handler set the next one before.
+/// Local-only: an entity must not `accept` it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct AlarmDue;
+
+impl Message for AlarmDue {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("entity.AlarmDue");
+}
+
+impl<G: EntityHandler<AlarmDue>> FacetOf<G> for Alarm {
+    const ALARM: Option<Deliver<G, AlarmDue>> = Some(deliver::<G, AlarmDue>);
+}
 
 /// Whether `G` declares [`Alarm`], and so needs the node's alarm index.
 pub(crate) fn declares_alarm<G: Entity>() -> bool {
-    <G::Facets as FacetSeams>::TAGS.contains(&<Alarm as Facet>::TAG)
+    <G::Facets as FacetSet<G>>::ALARM.is_some()
 }
 
 #[derive(Serialize, Deserialize)]

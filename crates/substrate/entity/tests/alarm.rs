@@ -26,6 +26,7 @@ use entity::EntityCtx;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::facet::Alarm;
+use entity::facet::AlarmDue;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -47,9 +48,11 @@ impl Entity for AlarmEntity {
     fn apply(fired: &mut u64, _event: &AlarmEvent) {
         *fired += 1;
     }
+}
 
+impl EntityHandler<AlarmDue> for AlarmEntity {
     // No re-arm, so the consume-on-fire cancel stands.
-    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
+    async fn handle(&mut self, _msg: AlarmDue, ctx: &mut EntityCtx<Self>) {
         ctx.persist([AlarmEvent::Fired]).await;
     }
 }
@@ -156,8 +159,10 @@ impl Entity for Reminder {
     fn apply(fired: &mut u64, _event: &AlarmEvent) {
         *fired += 1;
     }
+}
 
-    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
+impl EntityHandler<AlarmDue> for Reminder {
+    async fn handle(&mut self, _msg: AlarmDue, ctx: &mut EntityCtx<Self>) {
         ctx.persist([AlarmEvent::Fired]).await;
     }
 }

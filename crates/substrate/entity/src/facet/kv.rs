@@ -20,6 +20,7 @@ use crate::facet::seam::Facet;
 use crate::facet::seam::FacetCell;
 use crate::facet::seam::FacetEnv;
 use crate::facet::seam::FacetError;
+use crate::facet::seam::FacetOf;
 use crate::facet::seam::HasFacet;
 use crate::facet::seam::decode_payload;
 use crate::facet::seam::encode_payload;
@@ -54,6 +55,8 @@ pub struct KvForm {
 pub struct KvStage {
     overlay: BTreeMap<String, Option<KvValue>>,
 }
+
+impl<G: Entity> FacetOf<G> for Kv {}
 
 impl Facet for Kv {
     const TAG: u8 = 1;

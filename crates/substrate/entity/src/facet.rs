@@ -22,6 +22,7 @@ pub(crate) mod workspace;
 pub use crate::blob::BlobId;
 pub use crate::blob::EntityBlobs;
 pub use alarm::Alarm;
+pub use alarm::AlarmDue;
 pub use alarm::AlarmHandle;
 pub use kv::Kv;
 pub use kv::KvHandle;

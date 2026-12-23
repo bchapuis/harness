@@ -27,6 +27,7 @@ use entity::EntityRegistry;
 use entity::EntitySystem;
 use entity::HookCtx;
 use entity::facet::Alarm;
+use entity::facet::AlarmDue;
 use entity::facet::Workspace;
 use entity::facet::WorkspaceError;
 use futures::FutureExt;
@@ -1132,17 +1133,6 @@ impl<S: EntitySystem> Entity for Agent<S> {
         Ok(())
     }
 
-    /// The check of §4.4. An activation the alarm itself brought about resumes
-    /// by its first tick, and one that kept running has nothing to resume, but
-    /// a key at rest is tried again in either. With no work left, the alarm
-    /// ends here: the host clears it unless it is set again.
-    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
-        if ctx.state().unfinished() {
-            Self::keep_awake(ctx);
-            self.engine.tick(ctx);
-        }
-    }
-
     /// Release the sandbox, whatever ended the activation (A7). The workspace
     /// stays: the next activation materializes it again (§5.3).
     async fn stopped(&mut self, ctx: &HookCtx<Self>) {
@@ -1162,6 +1152,19 @@ impl<S: EntitySystem> Entity for Agent<S> {
             && self.engine.quiescent()
             && !self.lock().sandbox.is_opening()
             && Arc::strong_count(&self.reclaiming) == 1
+    }
+}
+
+impl<S: EntitySystem> EntityHandler<AlarmDue> for Agent<S> {
+    /// The check of §4.4. An activation the alarm itself brought about resumes
+    /// by its first tick, and one that kept running has nothing to resume, but
+    /// a key at rest is tried again in either. With no work left, the alarm
+    /// ends here: the host clears it unless it is set again.
+    async fn handle(&mut self, _msg: AlarmDue, ctx: &mut EntityCtx<Self>) {
+        if ctx.state().unfinished() {
+            Self::keep_awake(ctx);
+            self.engine.tick(ctx);
+        }
     }
 }
 

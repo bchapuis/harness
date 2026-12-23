@@ -90,14 +90,13 @@ pub trait Entity: Sized + Send + 'static {
     type System: EntitySystem;
     type State: SerializationRequirement + Default;
     type Event: SerializationRequirement;
-    type Facets: FacetSet;
+    type Facets: FacetSet<Self>;
     const ENTITY_TYPE: &'static str;
     fn apply(state: &mut Self::State, event: &Self::Event);
     fn register(registry: &mut EntityRegistry<Self>);
     async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError>;
     async fn stopped(&mut self, ctx: &HookCtx<Self>);
     fn can_hibernate(&self, state: &Self::State) -> bool;
-    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>);
 }
 
 pub trait EntityHandler<M: Message>: Entity {
@@ -124,15 +123,15 @@ The author's side:
 - A handler MUST change state only by persisting events. Events that are only correct together MUST go in one persist, since the activation can end between two (§6).
 - A behavior MUST NOT need its memory to outlive the activation: a move, hibernation, or a failure drops it (§8).
 - A behavior MUST NOT need what a handler does after a commit to have happened: the node can be lost between the two (§1.1).
-- `register` lists each command the type accepts from the network (§5.2). It MUST NOT list `Terminated`, which only the runtime delivers.
-- `on_alarm` handles a due alarm, and `EntityHandler<Terminated>` a watched actor's termination (§4).
+- `register` lists each command the type accepts from the network (§5.2). It MUST NOT list `AlarmDue` or `Terminated`, which only the runtime delivers.
+- `EntityHandler<AlarmDue>` handles a due alarm, and `EntityHandler<Terminated>` a watched actor's termination (§4).
 
 The runtime's side:
 
 - `started`, the activation hook, runs once, on the rebuilt state and before the first input, and aborts the activation on error.
 - `stopped`, the deactivation hook, runs once on every deactivation path (§8). The state it reads can be behind the journal, and after a fault in the fold it can be incomplete.
 - `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
-- What a context does not offer is refused at build time, and so is a watch by a type that does not handle `Terminated`.
+- What a context does not offer is refused at build time, and so are a watch by a type that does not handle `Terminated` and the alarm facet on a type that does not handle `AlarmDue`.
 - No context lets a behavior change state other than by a persist.
 - A **compaction request** has the host snapshot at the head once the decision's batch commits, or at once when the batch is empty, whatever the snapshot trigger says (entity-storage §8). The answer comes after the decision has ended, so a handler MUST NOT await it in the decision that asked. A request whose batch fails to commit is answered that no snapshot is durable. The host saves that snapshot even when one at the head exists, so a replica that missed the first receives it.
 

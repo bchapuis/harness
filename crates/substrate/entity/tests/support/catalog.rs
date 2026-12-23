@@ -149,7 +149,7 @@ const E_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 21,
         spec: "entity-facets §5.4",
-        property: "An alarm fires at most once per arm: the fired deadline's Clear joins the same atomic batch as on_alarm's records and the epoch guard voids a superseded timer, so one armed deadline commits at most one callerless effect; the bound is on effects that commit, not on handler invocations",
+        property: "An alarm fires at most once per arm: the fired deadline's Clear joins the same atomic batch as its handler's first records and the epoch guard voids a superseded timer, so one armed deadline commits at most one callerless effect; the bound is on effects that commit, not on handler invocations",
         verify: &[Verify::SimTest(
             "alarm.rs, alarm_cluster.rs, alarm_sweep.rs",
         )],
