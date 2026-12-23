@@ -112,6 +112,7 @@ Every method of `Entity` but `apply` has a default that does nothing, persists n
 | state | hooks and handlers | nothing | the state as of the last commit |
 | blobs | hooks and handlers | nothing | the blob area (entity-storage §9) |
 | watch | hooks and handlers | an actor id | nothing (§4) |
+| on commit | hooks and handlers | a callback | nothing; the host runs the callback after each batch the activation commits, before the handler goes on or its reply is released (§6) |
 | facets | handlers | nothing | the accessor of each facet the type declares (entity-facets §3.2) |
 | persist | handlers | events in order, possibly none | nothing, once the decision's batch has committed (§6) |
 | compact | handlers | nothing | whether a snapshot at the head is durable |
@@ -133,6 +134,7 @@ The runtime's side:
 - `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
 - What a context does not offer is refused at build time, and so are a watch by a type that does not handle `Terminated` and the alarm facet on a type that does not handle `AlarmDue`.
 - No context lets a behavior change state other than by a persist.
+- A commit callback lasts as long as the activation. It is given nothing, and MUST NOT block.
 - A **compaction request** has the host snapshot at the head once the decision's batch commits, or at once when the batch is empty, whatever the snapshot trigger says (entity-storage §8). The answer comes after the decision has ended, so a handler MUST NOT await it in the decision that asked. A request whose batch fails to commit is answered that no snapshot is durable. The host saves that snapshot even when one at the head exists, so a replica that missed the first receives it.
 
 ### 3.2 References

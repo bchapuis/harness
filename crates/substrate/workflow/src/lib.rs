@@ -4,10 +4,10 @@
 //! A consumer implements [`Workflow`] beside its [`Entity`], holds a
 //! [`WorkflowEngine`], and forwards to it: [`WorkflowEngine::started`]
 //! from `started`, [`WorkflowEngine::quiescent`] from `can_hibernate`,
-//! [`WorkflowEngine::advance`] from its [`Tick`] handler,
-//! [`WorkflowEngine::settled`] from its [`Settled`] handler, and
-//! [`WorkflowEngine::tick`] from every handler of its own whose records call
-//! for work.
+//! [`WorkflowEngine::advance`] from its [`Tick`] handler, and
+//! [`WorkflowEngine::settled`] from its [`Settled`] handler. Its other handlers
+//! only persist: each commit re-enters the cycle by itself. One that wants
+//! the work at rest tried again calls [`WorkflowEngine::wake`].
 //! [`Binding`] and [`Subscribers`] are components it keeps in activation state.
 //! The crate adds no journal, fence, or resume protocol: every record is the
 //! consumer's, and everything the engine holds is ephemeral.
@@ -47,6 +47,9 @@ pub trait Workflow: Entity + EntityHandler<Tick> + EntityHandler<Settled<Self>> 
     type Effect: Send + 'static;
     type Outcome: SerializationRequirement + Clone;
 
+    /// The engine this entity holds.
+    fn engine(&self) -> &WorkflowEngine<Self>;
+
     /// The desired set (§4.1). Pure: a resumed activation that disagreed with
     /// its predecessor would drop or duplicate work.
     fn pending(&self, state: &Self::State) -> Vec<Pending<Self::Key, Self::Effect>>;
@@ -56,18 +59,18 @@ pub trait Workflow: Entity + EntityHandler<Tick> + EntityHandler<Settled<Self>> 
     fn perform(
         &self,
         effect: Self::Effect,
-        cx: Perform<Self::System>,
+        cx: EffectCtx<Self::System>,
     ) -> impl Future<Output = Result<Self::Outcome, EffectError>> + Send + 'static;
 
-    /// Turn one outcome into the records its [`Settled`] handler persists
-    /// (§5). No records leaves the key wanted, and the engine backs it off
-    /// (§4.3).
+    /// Persist what one outcome means (§5). If `key` is still
+    /// [`pending`](Self::pending) afterwards, whatever was persisted, the engine
+    /// backs it off and tries it again (§4.3).
     fn settle(
-        &self,
+        &mut self,
         key: &Self::Key,
         outcome: Result<Self::Outcome, EffectError>,
-        ctx: &EntityCtx<Self>,
-    ) -> Vec<Self::Event>;
+        ctx: &mut EntityCtx<Self>,
+    ) -> impl Future<Output = ()> + Send;
 }
 
 /// One member of the desired set (§4.1). `on_orphan` has no default: an
@@ -121,12 +124,12 @@ impl std::fmt::Display for EffectError {
 /// All an effect may reach (§3.1): no route to the entity's state, journal, or
 /// facets, which is how `perform` is kept off them.
 #[derive(Clone)]
-pub struct Perform<S> {
+pub struct EffectCtx<S> {
     id: EntityId,
     system: S,
 }
 
-impl<S> Perform<S> {
+impl<S> EffectCtx<S> {
     pub fn id(&self) -> &EntityId {
         &self.id
     }
@@ -194,7 +197,8 @@ pub enum WorkflowEvent {
         key: String,
         node: NodeId,
         ok: bool,
-        committed: bool,
+        /// Whether the key left the desired set (§4.3).
+        resolved: bool,
     },
     Discarded {
         entity: EntityId,

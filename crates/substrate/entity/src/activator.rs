@@ -376,6 +376,7 @@ impl<G: Entity> Activator<G> {
                 journal: journal.clone(),
                 facets: Arc::new(FacetCell::new()),
                 watches: std::sync::Mutex::new(Vec::new()),
+                on_commit: std::sync::Mutex::new(Vec::new()),
                 compactions: std::sync::Mutex::new(Vec::new()),
                 committed: Arc::clone(&cell),
                 ended: Arc::clone(&ends),

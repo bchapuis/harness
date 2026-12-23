@@ -5,6 +5,7 @@ mod support;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use actor::ActorSystem;
@@ -16,6 +17,7 @@ use agent::AgentId;
 use agent::AgentSystem;
 use agent::AgentSystemConfig;
 use agent::Files;
+use agent::HeldFiles;
 use agent::Kind;
 use agent::KindId;
 use agent::Sandbox;
@@ -369,15 +371,16 @@ fn workspace_of(root: &Path, name: &str) -> std::path::PathBuf {
     panic!("no {name} under {}", root.display());
 }
 
-/// A provider whose calls work on a copy of the files for `delay`, and so hold
-/// them.
+/// A provider whose one call works on a copy of the files for `delay`, and so
+/// holds them. It takes hold as the sandbox opens, before any call launches, so
+/// a call beside it always finds them held.
 #[derive(Clone)]
 struct Copying {
     clock: SimClock,
     delay: Duration,
 }
 
-struct CopyingSandbox(Copying, Arc<Files>);
+struct CopyingSandbox(Copying, Mutex<Option<HeldFiles>>);
 
 impl SandboxProvider for Copying {
     fn open(
@@ -386,16 +389,19 @@ impl SandboxProvider for Copying {
         _: &SandboxConfig,
         files: Arc<Files>,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
-        let sandbox = CopyingSandbox(self.clone(), files);
-        Box::pin(async move { Ok(Arc::new(sandbox) as Arc<dyn Sandbox>) })
+        let copying = self.clone();
+        Box::pin(async move {
+            let held = Mutex::new(Some(files.hold().await));
+            Ok(Arc::new(CopyingSandbox(copying, held)) as Arc<dyn Sandbox>)
+        })
     }
 }
 
 impl Sandbox for CopyingSandbox {
     fn admit(&self, _: Tier, _: &str, _: Value) -> BoxFuture<'static, Result<Admitted, ToolError>> {
-        let (Copying { clock, delay }, files) = (self.0.clone(), Arc::clone(&self.1));
+        let Copying { clock, delay } = self.0.clone();
+        let held = self.1.lock().unwrap().take().expect("one call");
         let call = async move {
-            let held = files.hold().await;
             clock.sleep(delay).await;
             // The copy knows nothing of what anyone else wrote.
             held.replace(|root| {

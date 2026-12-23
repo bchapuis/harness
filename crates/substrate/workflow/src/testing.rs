@@ -175,7 +175,7 @@ mod tests {
                 key,
                 node,
                 ok: true,
-                committed: false,
+                resolved: false,
             },
             _ => WorkflowEvent::Quiescent { entity, node },
         })

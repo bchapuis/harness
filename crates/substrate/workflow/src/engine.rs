@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::atomic::AtomicU64;
@@ -20,9 +21,9 @@ use entity::EntityHandler;
 use entity::HookCtx;
 use futures::FutureExt;
 
+use crate::EffectCtx;
 use crate::EffectError;
 use crate::OnOrphan;
-use crate::Perform;
 use crate::Settled;
 use crate::Tick;
 use crate::Workflow;
@@ -33,7 +34,7 @@ use crate::WorkflowEvent;
 const BASE: Duration = Duration::from_millis(500);
 const CAP: Duration = Duration::from_secs(8);
 
-/// The delay after `failures` consecutive empty settles, jittered upward by
+/// The delay after `failures` consecutive unresolved settles, jittered upward by
 /// up to half so failing keys spread out; `None` at the cap, where the key comes
 /// to rest and no timer is armed, so a quiescent activation is not woken by its
 /// own stale timer.
@@ -58,19 +59,16 @@ struct Scope<K> {
     /// Which activation this is, carried by every outcome it launches (§5).
     activation: u64,
     claims: BTreeSet<K>,
-    /// Per key: consecutive empty settles, and when it may relaunch; `None`
+    /// Per key: consecutive unresolved settles, and when it may relaunch; `None`
     /// is at rest.
     backoff: BTreeMap<K, (u32, Option<Instant>)>,
     phase: Phase<K>,
     /// The last tick's conclusion, because `can_hibernate` has no clock.
     quiescent: bool,
-    /// A tick is queued behind a commit that can have added work, so the
-    /// last conclusion is stale until that tick runs (§6).
+    /// A tick is queued behind a commit that can have added work, or behind a
+    /// change to the backoff, so the last conclusion is stale until that tick
+    /// runs (§6).
     tick_owed: bool,
-    /// `Settled` events for records not yet committed, released by the tick
-    /// that follows the commit: an append that fails steps the activation
-    /// down and takes them with it (§9.2).
-    staged: Vec<WorkflowEvent>,
 }
 
 impl<K: Ord + Clone> Scope<K> {
@@ -86,56 +84,67 @@ impl<K: Ord + Clone> Scope<K> {
             phase: Phase::Classified(orphans),
             quiescent: false,
             tick_owed: false,
-            staged: Vec::new(),
         }
     }
 }
 
 /// The reconciliation engine a workflow entity holds (workflow §3.2). Internally
-/// synchronized, so handlers and `can_hibernate` reach it through `&self`.
+/// synchronized, so handlers and `can_hibernate` reach it through `&self`. An
+/// operation that also needs the workflow takes that alone, and finds its engine
+/// by [`Workflow::engine`].
 pub struct WorkflowEngine<D: Workflow> {
-    scope: Mutex<Scope<D::Key>>,
+    /// Shared with the callback that notes each commit.
+    scope: Arc<Mutex<Scope<D::Key>>>,
 }
 
 impl<D: Workflow> Default for WorkflowEngine<D> {
     fn default() -> Self {
         WorkflowEngine {
-            scope: Mutex::new(Scope::new(BTreeSet::new())),
+            scope: Arc::new(Mutex::new(Scope::new(BTreeSet::new()))),
         }
     }
 }
 
 impl<D: Workflow> WorkflowEngine<D> {
     fn lock(&self) -> MutexGuard<'_, Scope<D::Key>> {
-        // `perform` runs outside the lock and its panics are caught, so poison
-        // means a bug here; one bug should not fail every later command.
-        self.scope.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.scope)
     }
 
     /// Start empty but for the orphans, and queue the first tick, which is all
-    /// of resume (§5). Work that a later record creates is no orphan.
-    pub fn started(&self, workflow: &D, ctx: &HookCtx<D>) {
+    /// of resume (§5). Work that a later record creates is no orphan: the
+    /// commit of that record queues a tick of its own (§4.2).
+    pub fn started(workflow: &D, ctx: &HookCtx<D>) {
+        let engine = workflow.engine();
         let orphans = workflow
             .pending(ctx.state())
             .into_iter()
             .filter(|p| p.on_orphan == OnOrphan::Interrupt)
             .map(|p| p.key)
             .collect();
-        *self.lock() = Scope::new(orphans);
+        *engine.lock() = Scope::new(orphans);
         tell(ctx, Tick);
+        let scope = Arc::clone(&engine.scope);
+        let (this, system) = (ctx.this(), ctx.system().clone());
+        ctx.on_commit(move || {
+            lock(&scope).tick_owed = true;
+            let this = this.clone();
+            system.launch(Box::pin(async move {
+                let _ = this.tell(Tick).await;
+            }));
+        });
     }
 
     /// Whether the activation may hibernate (§6): the last tick concluded
-    /// quiescence and no tick has been queued since. A consumer may conjoin
+    /// quiescence, and nothing has committed or been woken since. A consumer may conjoin
     /// its own condition, never widen it.
     pub fn quiescent(&self) -> bool {
         let scope = self.lock();
         scope.quiescent && !scope.tick_owed
     }
 
-    /// Queue a tick after this handler's records commit (§4.2). A request from
-    /// outside the engine also wakes every key at rest: someone asked.
-    pub fn tick(&self, ctx: &EntityCtx<D>) {
+    /// Try every key at rest again, from the start of its backoff (§4.3). New work
+    /// needs no call: the commit that adds it brings a tick.
+    pub fn wake(&self, ctx: &EntityCtx<D>) {
         let mut scope = self.lock();
         scope.backoff.retain(|_, (_, until)| until.is_some());
         scope.tick_owed = true;
@@ -144,10 +153,10 @@ impl<D: Workflow> WorkflowEngine<D> {
     }
 
     /// One tick (§4.2): the body of the consumer's [`Tick`] handler.
-    pub fn advance(&self, workflow: &D, ctx: &EntityCtx<D>) {
+    pub fn advance(workflow: &D, ctx: &EntityCtx<D>) {
         let desired = workflow.pending(ctx.state());
         let now = ctx.system().now();
-        let mut scope = self.lock();
+        let mut scope = workflow.engine().lock();
 
         let live: BTreeSet<D::Key> = desired.iter().map(|p| p.key.clone()).collect();
         scope.claims.retain(|k| live.contains(k));
@@ -179,21 +188,16 @@ impl<D: Workflow> WorkflowEngine<D> {
         let quiescent = scope.claims.is_empty() && live.iter().all(at_rest);
         let announce = quiescent && !scope.quiescent;
         scope.quiescent = quiescent;
-        // Every tick runs after the commits of the handlers that queued one,
-        // so this conclusion covers them all.
+        // A tick runs after the handlers before it, so this conclusion covers
+        // all they committed.
         scope.tick_owed = false;
         let activation = scope.activation;
-        let staged = std::mem::take(&mut scope.staged);
         drop(scope);
 
-        // Staged settles first, so every claim closes on the stream before its
-        // key can launch again. Launches run unlocked: `perform` is the
-        // consumer's code, and may reach back into the engine.
-        for event in staged {
-            emit(ctx, event);
-        }
+        // Launches run unlocked: `perform` is the consumer's code, and may reach
+        // back into the engine.
         for p in launch {
-            let cx = Perform {
+            let cx = EffectCtx {
                 id: ctx.id().clone(),
                 system: ctx.system().clone(),
             };
@@ -237,11 +241,10 @@ impl<D: Workflow> WorkflowEngine<D> {
         }
     }
 
-    /// Discard a straggler or an earlier activation's outcome, or turn the
-    /// outcome into records through the consumer's settle and re-enter the
-    /// cycle (§5). The consumer's [`Settled`] handler persists the records.
-    #[must_use = "the outcome is durable only once its records are persisted"]
-    pub fn settled(&self, workflow: &D, msg: Settled<D>, ctx: &EntityCtx<D>) -> Vec<D::Event> {
+    /// Discard a straggler or an earlier activation's outcome, or have the
+    /// consumer settle it, and then close its claim or back its key off (§5):
+    /// the body of the consumer's [`Settled`] handler.
+    pub async fn settled(workflow: &mut D, msg: Settled<D>, ctx: &mut EntityCtx<D>) {
         let Settled {
             activation,
             key,
@@ -250,43 +253,45 @@ impl<D: Workflow> WorkflowEngine<D> {
         // An activation that ended abandoned its launches, and this one
         // relaunches or interrupts each of them. The outcome would close a
         // claim it did not open, and can describe an environment that is gone.
-        if activation != self.lock().activation {
-            return Vec::new();
+        if activation != workflow.engine().lock().activation {
+            return;
         }
-        let desired = workflow.pending(ctx.state());
-        if !desired.iter().any(|p| p.key == key) {
-            self.lock().claims.remove(&key);
+        let wanted = |workflow: &D, ctx: &EntityCtx<D>| {
+            let desired = workflow.pending(ctx.state());
+            desired.iter().any(|p| p.key == key)
+        };
+        if !wanted(workflow, ctx) {
+            workflow.engine().lock().claims.remove(&key);
             emit(ctx, event(ctx, &key, EventKind::Discarded));
-            return Vec::new();
+            return;
         }
 
         let ok = outcome.is_ok();
-        let records = workflow.settle(&key, outcome, ctx);
-        let committed = !records.is_empty();
-        let mut scope = self.lock();
-        scope.claims.remove(&key);
-        let delay = if committed {
-            scope.backoff.remove(&key);
-            None
-        } else {
-            let jitter = ctx.system().next_random();
-            let failures = scope
-                .backoff
-                .get(&key)
-                .map_or(1, |(n, _)| n.saturating_add(1));
-            let delay = backoff(failures, jitter);
-            let until = delay.map(|d| ctx.system().now() + d);
-            scope.backoff.insert(key.clone(), (failures, until));
-            delay
-        };
-        let event = event(ctx, &key, EventKind::Settled { ok, committed });
-        if committed {
-            scope.staged.push(event);
-        } else {
-            emit(ctx, event);
-        }
-        drop(scope);
+        workflow.settle(&key, outcome, ctx).await;
+        // What the settle left staged in a facet is part of it: commit that
+        // too before announcing the settle (§9.2).
+        ctx.persist([]).await;
+        let resolved = !wanted(workflow, ctx);
 
+        // The claim closes on the stream here, before a tick can launch the key
+        // again.
+        emit(ctx, event(ctx, &key, EventKind::Settled { ok, resolved }));
+        let engine = workflow.engine();
+        let mut scope = engine.lock();
+        scope.claims.remove(&key);
+        if resolved {
+            // It left the set by a commit, whose tick is on its way.
+            scope.backoff.remove(&key);
+            return;
+        }
+        let jitter = ctx.system().next_random();
+        let failures = scope
+            .backoff
+            .get(&key)
+            .map_or(1, |(n, _)| n.saturating_add(1));
+        let delay = backoff(failures, jitter);
+        let until = delay.map(|d| ctx.system().now() + d);
+        scope.backoff.insert(key, (failures, until));
         match delay {
             Some(delay) => {
                 let (this, system) = (ctx.this(), ctx.system().clone());
@@ -295,15 +300,19 @@ impl<D: Workflow> WorkflowEngine<D> {
                     let _ = this.tell(Tick).await;
                 }));
             }
-            // The commit needs a tick to release the staged event; a key that
-            // just came to rest needs one to conclude quiescence.
+            // A key that just came to rest needs a tick to conclude quiescence.
             None => {
-                self.lock().tick_owed = true;
+                scope.tick_owed = true;
                 tell(ctx, Tick);
             }
         }
-        records
     }
+}
+
+fn lock<K>(scope: &Mutex<Scope<K>>) -> MutexGuard<'_, Scope<K>> {
+    // `perform` runs outside the lock and its panics are caught, so poison
+    // means a bug here; one bug should not fail every later command.
+    scope.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Self-tell `msg`, launched so it is handled after the current handler's
@@ -322,7 +331,7 @@ where
 enum EventKind {
     Launched,
     Interrupted,
-    Settled { ok: bool, committed: bool },
+    Settled { ok: bool, resolved: bool },
     Discarded,
 }
 
@@ -332,12 +341,12 @@ fn event<D: Workflow>(ctx: &EntityCtx<D>, key: &D::Key, kind: EventKind) -> Work
         EventKind::Launched => WorkflowEvent::Launched { entity, key, node },
         EventKind::Interrupted => WorkflowEvent::Interrupted { entity, key, node },
         EventKind::Discarded => WorkflowEvent::Discarded { entity, key, node },
-        EventKind::Settled { ok, committed } => WorkflowEvent::Settled {
+        EventKind::Settled { ok, resolved } => WorkflowEvent::Settled {
             entity,
             key,
             node,
             ok,
-            committed,
+            resolved,
         },
     }
 }

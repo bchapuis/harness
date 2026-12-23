@@ -82,6 +82,12 @@ impl<S: EntitySystem> Entity for Sum<S> {
         registry.accept::<Look>();
     }
 
+    async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
+        let trace = Arc::clone(&self.trace);
+        ctx.on_commit(move || trace.lock().unwrap().push("committed".into()));
+        Ok(())
+    }
+
     async fn stopped(&mut self, ctx: &HookCtx<Self>) {
         let stopped = format!("stopped at {}", ctx.state());
         self.trace.lock().unwrap().push(stopped);
@@ -325,7 +331,9 @@ fn a_handler_goes_on_after_each_commit_and_sees_what_it_persisted() {
         left.trace,
         [
             "began",
+            "committed",
             "after the first",
+            "committed",
             "after the second",
             "handler ended"
         ]
@@ -361,7 +369,13 @@ fn a_handler_whose_second_persist_fails_keeps_the_first() {
     assert!(unavailable(&left.outcome), "{:?}", left.outcome);
     assert_eq!(
         left.trace,
-        ["began", "after the first", "handler ended", "stopped at 1"]
+        [
+            "began",
+            "committed",
+            "after the first",
+            "handler ended",
+            "stopped at 1"
+        ]
     );
     assert_eq!(left.commits, [1]);
     assert_eq!((left.activated, left.deactivated), (2, 1));
@@ -382,7 +396,9 @@ fn a_command_refused_at_its_first_persist_is_sent_again() {
             "handler ended",
             "stopped at 0",
             "began",
+            "committed",
             "after the first",
+            "committed",
             "after the second",
             "handler ended"
         ]
@@ -399,7 +415,13 @@ fn a_command_refused_at_its_second_persist_is_not_sent_again() {
     assert!(unavailable(&left.outcome), "{:?}", left.outcome);
     assert_eq!(
         left.trace,
-        ["began", "after the first", "handler ended", "stopped at 1"]
+        [
+            "began",
+            "committed",
+            "after the first",
+            "handler ended",
+            "stopped at 1"
+        ]
     );
     assert_eq!(left.commits, [1]);
     assert_eq!(left.sum, 1, "the first batch is there once");
@@ -415,7 +437,10 @@ fn a_handler_that_panics_after_a_commit_keeps_it() {
         "{:?}",
         left.outcome
     );
-    assert_eq!(left.trace, ["began", "handler ended", "stopped at 1"]);
+    assert_eq!(
+        left.trace,
+        ["began", "committed", "handler ended", "stopped at 1"]
+    );
     assert_eq!((left.activated, left.deactivated), (2, 1));
     assert_eq!(left.commits, [1]);
     assert_eq!(left.sum, 1);
@@ -427,7 +452,10 @@ fn a_handler_that_drops_a_persist_goes_no_further() {
     for path in [Path::DropsAWaitingPersist, Path::NeverAwaits] {
         let left = local(path, None);
         assert!(unavailable(&left.outcome), "{:?}", left.outcome);
-        assert_eq!(left.trace, ["began", "handler ended", "stopped at 1"]);
+        assert_eq!(
+            left.trace,
+            ["began", "committed", "handler ended", "stopped at 1"]
+        );
         assert_eq!((left.activated, left.deactivated), (2, 1));
         assert_eq!(left.sum, 1);
     }
@@ -448,6 +476,11 @@ fn staged_writes_commit_with_the_decision_that_staged_them() {
     assert_eq!(left.outcome, Ok(1));
     assert_eq!(left.commits, [2, 3], "an event and a key, then a key");
     assert_eq!(left.keys, ["after", "before"]);
+    assert_eq!(
+        left.trace,
+        ["began", "committed", "handler ended", "committed"],
+        "a callback runs for the batch of a return too"
+    );
 
     let refusing = FaultyEntityStore::refusing_once(Seq::new(2), StoreAck::Failed);
     let left = local(Path::Stages, Some(refusing));

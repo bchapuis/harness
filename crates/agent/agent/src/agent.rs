@@ -38,10 +38,10 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 use workflow::Binding;
+use workflow::EffectCtx;
 use workflow::EffectError;
 use workflow::OnOrphan;
 use workflow::Pending;
-use workflow::Perform;
 use workflow::Settled;
 use workflow::Subscribers;
 use workflow::Tick;
@@ -930,6 +930,40 @@ impl<S: EntitySystem> Agent<S> {
         }
     }
 
+    /// What an outcome journals. None for a cancel or a delete that was not
+    /// delivered: it stays owed, and the engine tries it again (workflow §4.3).
+    fn outcome_records(
+        &self,
+        key: &StepKey,
+        outcome: Result<StepOutcome, EffectError>,
+        ctx: &EntityCtx<Self>,
+    ) -> Vec<Record> {
+        let state = ctx.state();
+        match key {
+            StepKey::Model(turn, step) => self.settle_model(state, turn, *step, outcome, ctx),
+            StepKey::Tool(turn, call) => self.settle_call(state, turn, call, outcome, ctx),
+            // Only the child's acknowledgment clears the debt. A failed send
+            // commits nothing, which is what makes the engine retry it.
+            StepKey::Cancel(turn, call) => match outcome {
+                Ok(StepOutcome::Canceled) => {
+                    let (turn, call) = (turn.clone(), call.clone());
+                    vec![record(ctx, RecordBody::CancelDelivered { turn, call })]
+                }
+                _ => Vec::new(),
+            },
+            // As a cancel. The last child's acknowledgment is also when the
+            // agent can give back its blobs (§4.5).
+            StepKey::Delete(child) => match outcome {
+                Ok(StepOutcome::Deleted) => {
+                    self.reclaim(ctx, state.children.keys().all(|c| c == child));
+                    let child = child.clone();
+                    vec![record(ctx, RecordBody::DeleteDelivered { child })]
+                }
+                _ => Vec::new(),
+            },
+        }
+    }
+
     fn settle_model(
         &self,
         state: &AgentState,
@@ -1119,7 +1153,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
     }
 
     async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
-        self.engine.started(self, ctx);
+        WorkflowEngine::started(self, ctx);
         let interrupted = self.pending(ctx.state()).into_iter();
         let interrupted = interrupted.filter(|p| p.on_orphan == OnOrphan::Interrupt);
         self.lock().orphans = interrupted.map(|p| p.key).collect();
@@ -1163,7 +1197,7 @@ impl<S: EntitySystem> EntityHandler<AlarmDue> for Agent<S> {
     async fn handle(&mut self, _msg: AlarmDue, ctx: &mut EntityCtx<Self>) {
         if ctx.state().unfinished() {
             Self::keep_awake(ctx);
-            self.engine.tick(ctx);
+            self.engine.wake(ctx);
         }
     }
 }
@@ -1224,9 +1258,9 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
         if let Some(reply_to) = msg.reply_to {
             self.lock().subscribers.register(turn.clone(), reply_to);
         }
-        // A re-submission wakes an effect at rest (workflow §4.3), and a new
-        // turn starts on the tick its commit brings.
-        self.engine.tick(ctx);
+        // Someone asked, so what is at rest is tried again (workflow §4.3). A
+        // new turn starts on the tick its commit brings.
+        self.engine.wake(ctx);
         if known.is_some() {
             return accepted(SubmitStatus::Attached);
         }
@@ -1280,10 +1314,7 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
         };
         // A repeated cancel also resumes the cancels, and the deletes, still
         // owed (§4.4).
-        let owed = !state.cancels_owed.is_empty() || state.deleted && !state.children.is_empty();
-        if !records.is_empty() || owed {
-            self.engine.tick(ctx);
-        }
+        self.engine.wake(ctx);
         ctx.persist(records).await;
     }
 }
@@ -1303,7 +1334,6 @@ impl<S: EntitySystem> EntityHandler<Archive> for Agent<S> {
         // run's children their cancels (§8.2 item 2).
         let mut records = Self::end_turns(&mut self.lock(), state, ctx, RunError::Canceled);
         records.push(record(ctx, RecordBody::AgentArchived));
-        self.engine.tick(ctx);
         ctx.persist(records).await;
         Ok(())
     }
@@ -1348,7 +1378,7 @@ impl<S: EntitySystem> EntityHandler<Delete> for Agent<S> {
             records.push(record(ctx, RecordBody::AgentDeleted));
         }
         self.reclaim(ctx, state.children.is_empty());
-        self.engine.tick(ctx);
+        self.engine.wake(ctx);
         ctx.persist(records).await;
     }
 }
@@ -1379,24 +1409,19 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
                 if !ctx.state().unfinished() && alarm.pending().is_some() {
                     alarm.clear();
                 }
-                self.engine.advance(self, ctx);
+                WorkflowEngine::advance(self, ctx);
             }
             // Records first: nothing launches against a fold about to change
-            // (§4.2). With none, the open's own tick re-enters.
-            Some(records) => {
-                if !records.is_empty() {
-                    self.engine.tick(ctx);
-                }
-                ctx.persist(records).await;
-            }
+            // (§4.2), and their commit brings the tick that re-enters. With
+            // none, the open's own tick does.
+            Some(records) => ctx.persist(records).await,
         }
     }
 }
 
 impl<S: EntitySystem> EntityHandler<Settled<Self>> for Agent<S> {
     async fn handle(&mut self, msg: Settled<Self>, ctx: &mut EntityCtx<Self>) {
-        let records = self.engine.settled(self, msg, ctx);
-        ctx.persist(records).await;
+        WorkflowEngine::settled(self, msg, ctx).await;
     }
 }
 
@@ -1404,6 +1429,10 @@ impl<S: EntitySystem> Workflow for Agent<S> {
     type Key = StepKey;
     type Effect = Effect;
     type Outcome = StepOutcome;
+
+    fn engine(&self) -> &WorkflowEngine<Self> {
+        &self.engine
+    }
 
     /// A function of the fold, the kind, and the configuration, all identical
     /// on every node, so a resumed activation derives the set its predecessor
@@ -1495,7 +1524,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
     fn perform(
         &self,
         effect: Effect,
-        cx: Perform<S>,
+        cx: EffectCtx<S>,
     ) -> impl Future<Output = Result<StepOutcome, EffectError>> + Send + 'static {
         let model = Arc::clone(&self.model);
         let (files, sandbox) = {
@@ -1568,35 +1597,13 @@ impl<S: EntitySystem> Workflow for Agent<S> {
 
     /// A straggler never gets here: its key has left the desired set, and the
     /// engine drops it (workflow §5).
-    fn settle(
-        &self,
+    async fn settle(
+        &mut self,
         key: &StepKey,
         outcome: Result<StepOutcome, EffectError>,
-        ctx: &EntityCtx<Self>,
-    ) -> Vec<Record> {
-        let state = ctx.state();
-        match key {
-            StepKey::Model(turn, step) => self.settle_model(state, turn, *step, outcome, ctx),
-            StepKey::Tool(turn, call) => self.settle_call(state, turn, call, outcome, ctx),
-            // Only the child's acknowledgment clears the debt. A failed send
-            // commits nothing, which is what makes the engine retry it.
-            StepKey::Cancel(turn, call) => match outcome {
-                Ok(StepOutcome::Canceled) => {
-                    let (turn, call) = (turn.clone(), call.clone());
-                    vec![record(ctx, RecordBody::CancelDelivered { turn, call })]
-                }
-                _ => Vec::new(),
-            },
-            // As a cancel. The last child's acknowledgment is also when the
-            // agent can give back its blobs (§4.5).
-            StepKey::Delete(child) => match outcome {
-                Ok(StepOutcome::Deleted) => {
-                    self.reclaim(ctx, state.children.keys().all(|c| c == child));
-                    let child = child.clone();
-                    vec![record(ctx, RecordBody::DeleteDelivered { child })]
-                }
-                _ => Vec::new(),
-            },
-        }
+        ctx: &mut EntityCtx<Self>,
+    ) {
+        let records = self.outcome_records(key, outcome, ctx);
+        ctx.persist(records).await;
     }
 }

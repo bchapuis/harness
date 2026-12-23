@@ -243,6 +243,8 @@ pub(crate) struct Activation<G: Entity> {
     pub(crate) facets: Arc<FacetCell<G::Facets>>,
     /// Watches the entity requested, installed as the decision or hook ends.
     pub(crate) watches: std::sync::Mutex<Vec<(ActorId, Deliver<G, Terminated>)>>,
+    /// What to run after each commit (§3.1).
+    pub(crate) on_commit: std::sync::Mutex<Vec<Box<dyn Fn() + Send>>>,
     /// The compactions a decision requested (entity-storage §8), each answered
     /// after it: dropping one answers that nothing was compacted.
     pub(crate) compactions: std::sync::Mutex<Vec<oneshot::Sender<bool>>>,
@@ -252,6 +254,14 @@ pub(crate) struct Activation<G: Entity> {
     /// Set when the activation ends, after which a blob handle it gave out
     /// drops nothing: its roots are no longer the entity's.
     pub(crate) ended: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl<G: Entity> Activation<G> {
+    fn committed_batch(&self) {
+        for call in &*self.on_commit.lock().expect("commit callbacks lock") {
+            call();
+        }
+    }
 }
 
 /// An entity's live activation (entity §8): state folded from the journal and
@@ -554,6 +564,7 @@ impl<G: Entity> Core<G> {
                 }
                 self.maybe_snapshot(ctx).await;
                 self.arm_alarm(ctx);
+                self.activation.committed_batch();
                 Ok(true)
             }
             AppendOutcome::NotLeader(hint) => Err(EntityError::NotLeader(hint)),

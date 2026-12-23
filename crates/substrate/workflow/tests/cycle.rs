@@ -121,10 +121,22 @@ fn an_effect_in_flight_holds_the_activation_and_its_set() {
 }
 
 #[test]
-fn an_empty_settle_backs_off_to_the_cap_and_then_rests() {
+fn a_settle_that_leaves_its_key_pending_backs_off_to_the_cap_and_then_rests() {
+    backs_off_and_rests(29, Unresolved::Nothing);
+}
+
+#[test]
+fn a_settle_that_writes_and_leaves_its_key_pending_backs_off_too() {
+    // §4.3: the state decides, not whether the settle wrote something.
+    backs_off_and_rests(73, Unresolved::Persists);
+    backs_off_and_rests(79, Unresolved::Stages);
+}
+
+fn backs_off_and_rests(seed: u64, unresolved: Unresolved) {
     // Without the timer the key would be stranded (W2); without the cap it
     // would hold the activation forever (§6).
-    let (sim, recorder, script, fanouts) = setup(29, IDLE);
+    let (sim, recorder, script, fanouts) = setup(seed, IDLE);
+    with_script(&script, |s| s.unresolved = unresolved);
     let silent = vec![0];
     ask(
         &sim,
@@ -143,12 +155,20 @@ fn an_empty_settle_backs_off_to_the_cap_and_then_rests() {
         "four delays reach the cap"
     );
     let events = recorder.events();
-    let mut open = false;
-    for e in workflow_events(&events) {
-        match e {
-            WorkflowEvent::Launched { .. } => assert!(!std::mem::replace(&mut open, true), "W3"),
-            WorkflowEvent::Settled { committed, .. } => {
-                assert!(std::mem::replace(&mut open, false) && !committed)
+    let (mut open, mut committed) = (false, false);
+    for e in &events {
+        if let Some(EntityEvent::Committed { .. }) = e.as_app() {
+            committed = true;
+        }
+        match e.as_app() {
+            Some(WorkflowEvent::Launched { .. }) => {
+                assert!(!std::mem::replace(&mut open, true), "W3");
+                committed = false;
+            }
+            Some(WorkflowEvent::Settled { resolved, .. }) => {
+                assert!(std::mem::replace(&mut open, false) && !resolved);
+                let writes = unresolved != Unresolved::Nothing;
+                assert_eq!(committed, writes, "announced after its commit (§9.2)");
             }
             _ => {}
         }
@@ -193,8 +213,8 @@ fn a_retracted_key_that_never_returns_does_not_hold_the_activation() {
 #[test]
 fn a_tick_owed_behind_new_work_vetoes_hibernation() {
     // §6, W7. Idle far out, so the activation that concluded quiescence is
-    // the one asked. Its last tick's yes is stale from the request for a tick
-    // until that tick runs, and the hibernation check must not be told it.
+    // the one asked. Its last tick's yes is stale from the commit until the
+    // tick that follows it, and the hibernation check must not be told it.
     let (sim, recorder, script, fanouts) = setup(53, Duration::from_secs(30));
     ask(&sim, &fanouts, "job/3", request(vec![task(0)]));
     sim.run_for(Duration::from_secs(5));
@@ -262,7 +282,7 @@ fn crash(sim: &Simulation, fanouts: &Fanouts, key: &str) {
 fn an_outcome_of_an_ended_activation_is_dropped_by_the_next() {
     // §5. Both activations run on one node, so the first one's outcomes do
     // arrive. Task 0 is settled by its own relaunch, and task 1 as interrupted;
-    // task 2's empty settle must not close the claim of its relaunch.
+    // task 2's unresolved settle must not close the claim of its relaunch.
     let (sim, recorder, script, fanouts) = setup(59, Duration::from_secs(300));
     let answer = |secs| Outcome::Answer {
         delay: Duration::from_secs(secs),
@@ -319,7 +339,7 @@ fn answer_now() -> Outcome {
 }
 
 #[test]
-fn a_requested_tick_wakes_a_key_at_rest_and_restarts_its_count() {
+fn a_wake_and_no_commit_tries_a_key_at_rest_again() {
     // §4.2, §4.3.
     let (sim, _, script, fanouts) = setup(67, Duration::from_secs(300));
     let (tasks, silent) = (vec![task(0)], vec![0]);
@@ -327,6 +347,10 @@ fn a_requested_tick_wakes_a_key_at_rest_and_restarts_its_count() {
     sim.run_for(SETTLE);
     assert_eq!(read_script(&script, |s| s.runs(0)), 5, "at rest");
     ask(&sim, &fanouts, "job/7", request(vec![task(1)]));
+    sim.run_for(SETTLE);
+    let runs = read_script(&script, |s| [0, 1].map(|k| s.runs(k)));
+    assert_eq!(runs, [5, 1], "the new work alone ran");
+    ask(&sim, &fanouts, "job/7", Wake);
     sim.run_for(SETTLE);
     assert_eq!(read_script(&script, |s| s.runs(0)), 10, "and at rest again");
 }

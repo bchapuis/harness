@@ -158,7 +158,7 @@ pub struct EventHistory<E> {
 }
 
 /// What a lifecycle hook receives (§3.1): the entity id, the system, a
-/// self-reference, the state, the blob area, and death watch. It has no persist
+/// self-reference, the state, the blob area, death watch, and a callback on commit. It has no persist
 /// and no facet accessor, so a hook cannot stage a write that no command would
 /// commit.
 pub struct HookCtx<G: Entity> {
@@ -193,6 +193,18 @@ impl<G: Entity> HookCtx<G> {
             .lock()
             .expect("watch queue lock")
             .push((target.clone(), deliver::<G, Terminated>));
+    }
+
+    /// Run `call` after each batch this activation commits, whichever handler
+    /// persisted it, before that handler goes on or its reply is released (§3.1).
+    /// It runs on the host, so it MUST NOT block: tell the entity, through
+    /// [`this`](Self::this), what needs a handler.
+    pub fn on_commit(&self, call: impl Fn() + Send + 'static) {
+        self.activation
+            .on_commit
+            .lock()
+            .expect("commit callbacks lock")
+            .push(Box::new(call));
     }
 
     /// The entity's content-addressed blob area, on its shard's replicas.

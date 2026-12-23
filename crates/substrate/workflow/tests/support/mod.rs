@@ -33,12 +33,13 @@ use entity::EntityHandler;
 use entity::EntityRegistry;
 use entity::EntitySystem;
 use entity::HookCtx;
+use entity::facet::Kv;
 use serde::Deserialize;
 use serde::Serialize;
+use workflow::EffectCtx;
 use workflow::EffectError;
 use workflow::OnOrphan;
 use workflow::Pending;
-use workflow::Perform;
 use workflow::Settled;
 use workflow::Tick;
 use workflow::Workflow;
@@ -72,6 +73,18 @@ pub struct Script {
     per_key: BTreeMap<TaskId, Outcome>,
     performed: Vec<TaskId>,
     completed: Vec<TaskId>,
+    pub unresolved: Unresolved,
+}
+
+/// What a silent key's settle does before it leaves the key pending.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unresolved {
+    #[default]
+    Nothing,
+    /// Persists the attempt.
+    Persists,
+    /// Stages the attempt in a facet, and returns without a persist.
+    Stages,
 }
 
 impl Script {
@@ -127,8 +140,10 @@ pub struct FanoutState {
     pub requested: Vec<Task>,
     pub done: BTreeMap<TaskId, Answer>,
     pub finished: bool,
-    /// Keys whose settle journals nothing, for the empty-settle path (§4.3).
+    /// Keys whose settle leaves them pending (§4.3).
     pub silent: BTreeSet<TaskId>,
+    /// How often a silent key's settle journaled its attempt.
+    pub tried: BTreeMap<TaskId, usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -142,6 +157,10 @@ pub enum FanoutRecord {
         answer: Answer,
     },
     Finished,
+    /// A silent key's settle, under [`Unresolved::Persists`].
+    Tried {
+        task: TaskId,
+    },
     /// Takes a key out of the desired set with its effect in flight (§5).
     Retracted {
         task: TaskId,
@@ -166,7 +185,7 @@ impl<S: EntitySystem> Entity for Fanout<S> {
     type System = S;
     type State = FanoutState;
     type Event = FanoutRecord;
-    type Facets = ();
+    type Facets = (Kv,);
     const ENTITY_TYPE: &'static str = FANOUT_TYPE;
 
     fn apply(state: &mut FanoutState, record: &FanoutRecord) {
@@ -185,6 +204,7 @@ impl<S: EntitySystem> Entity for Fanout<S> {
                 state.done.insert(*task, answer.clone());
             }
             FanoutRecord::Finished => state.finished = true,
+            FanoutRecord::Tried { task } => *state.tried.entry(*task).or_default() += 1,
             FanoutRecord::Retracted { task } => state.requested.retain(|t| t.id != *task),
         }
     }
@@ -193,12 +213,13 @@ impl<S: EntitySystem> Entity for Fanout<S> {
         r.accept::<Request>();
         r.accept::<RequestAndCheck>();
         r.accept::<Retract>();
+        r.accept::<Wake>();
         r.accept::<Status>();
         r.accept::<Crash>();
     }
 
     async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
-        self.engine.started(self, ctx);
+        WorkflowEngine::started(self, ctx);
         Ok(())
     }
 
@@ -211,6 +232,10 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
     type Key = TaskId;
     type Effect = Task;
     type Outcome = Answer;
+
+    fn engine(&self) -> &WorkflowEngine<Self> {
+        &self.engine
+    }
 
     fn pending(&self, state: &FanoutState) -> Vec<Pending<TaskId, Task>> {
         let open = state
@@ -228,7 +253,7 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
     fn perform(
         &self,
         task: Task,
-        cx: Perform<S>,
+        cx: EffectCtx<S>,
     ) -> impl Future<Output = Result<Answer, EffectError>> + Send + 'static {
         let seam = Arc::clone(&self.seam);
         let scripted = read_script(&seam, |s| s.per_key.get(&task.id).cloned());
@@ -259,35 +284,39 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
         }
     }
 
-    fn settle(
-        &self,
+    async fn settle(
+        &mut self,
         key: &TaskId,
         outcome: Result<Answer, EffectError>,
-        ctx: &EntityCtx<Self>,
-    ) -> Vec<FanoutRecord> {
+        ctx: &mut EntityCtx<Self>,
+    ) {
         let state = ctx.state();
         if state.silent.contains(key) {
-            return Vec::new();
+            match read_script(&self.seam, |s| s.unresolved) {
+                Unresolved::Nothing => {}
+                Unresolved::Persists => ctx.persist([FanoutRecord::Tried { task: *key }]).await,
+                Unresolved::Stages => ctx.kv().put("tried", vec![]).await.expect("staged"),
+            }
+            return;
         }
         let answer = outcome.unwrap_or_else(|e| Answer::Failed(e.to_string()));
         let mut out = vec![FanoutRecord::Answered { task: *key, answer }];
         if state.done.len() + 1 == state.requested.len() {
             out.push(FanoutRecord::Finished);
         }
-        out
+        ctx.persist(out).await;
     }
 }
 
 impl<S: EntitySystem> EntityHandler<Tick> for Fanout<S> {
     async fn handle(&mut self, _: Tick, ctx: &mut EntityCtx<Self>) {
-        self.engine.advance(self, ctx);
+        WorkflowEngine::advance(self, ctx);
     }
 }
 
 impl<S: EntitySystem> EntityHandler<Settled<Fanout<S>>> for Fanout<S> {
     async fn handle(&mut self, msg: Settled<Fanout<S>>, ctx: &mut EntityCtx<Self>) {
-        let records = self.engine.settled(self, msg, ctx);
-        ctx.persist(records).await;
+        WorkflowEngine::settled(self, msg, ctx).await;
     }
 }
 
@@ -305,7 +334,6 @@ impl Message for Request {
 
 impl<S: EntitySystem> EntityHandler<Request> for Fanout<S> {
     async fn handle(&mut self, msg: Request, ctx: &mut EntityCtx<Self>) {
-        self.engine.tick(ctx);
         let Request { tasks, silent } = msg;
         ctx.persist([FanoutRecord::Requested { tasks, silent }])
             .await;
@@ -324,7 +352,6 @@ impl Message for RequestAndCheck {
 
 impl<S: EntitySystem> EntityHandler<RequestAndCheck> for Fanout<S> {
     async fn handle(&mut self, msg: RequestAndCheck, ctx: &mut EntityCtx<Self>) -> bool {
-        self.engine.tick(ctx);
         let (tasks, silent) = (msg.0, Vec::new());
         let record = FanoutRecord::Requested { tasks, silent };
         ctx.persist([record]).await;
@@ -342,8 +369,22 @@ impl Message for Retract {
 
 impl<S: EntitySystem> EntityHandler<Retract> for Fanout<S> {
     async fn handle(&mut self, msg: Retract, ctx: &mut EntityCtx<Self>) {
-        self.engine.tick(ctx);
         ctx.persist([FanoutRecord::Retracted { task: msg.0 }]).await;
+    }
+}
+
+/// Try the keys at rest again (§4.3).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Wake;
+
+impl Message for Wake {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("test.FanoutWake");
+}
+
+impl<S: EntitySystem> EntityHandler<Wake> for Fanout<S> {
+    async fn handle(&mut self, _: Wake, ctx: &mut EntityCtx<Self>) {
+        self.engine.wake(ctx);
     }
 }
 

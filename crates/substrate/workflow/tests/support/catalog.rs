@@ -18,7 +18,7 @@ pub const W_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 2,
         spec: "workflow §4.2, §4.3, §6",
-        property: "Launch coverage: once faults cease and an activation is live, every member of the desired set is in flight, settled, or waiting out its backoff; a member at the cap is at rest until a tick the consumer requests",
+        property: "Launch coverage: once faults cease and an activation is live, every member of the desired set is in flight, settled, or waiting out its backoff; a member at the cap is at rest until the consumer wakes it",
         verify: &[
             Verify::Checker("workflow-cycle"),
             Verify::SimTest("cycle.rs, workflow_sweep.rs"),
