@@ -39,7 +39,7 @@ machine-node: persistent lightweight VMs as entities (machine spec)
           [--client <id>=<host>]… [--relay-base 7651]
           [--egress-uplink IFACE --egress-pool CIDR [--cluster-cidr CIDR]…]
           [--admin ADDR] [--peer <id>=<host>]… [--bind-host 127.0.0.1]
-          [--port-base 7601] [--secret machine-standalone] [--shards SHARDS]
+          [--port-base 7601] [--secret SECRET] [--shards SHARDS]
 
   provision <machine> --base-image PATH [--key PUBKEY]… [--owner WHO]
           [--vcpus 1] [--memory-mib 512] [--checkpoint-secs 30] [--lease-secs 10]
@@ -51,8 +51,11 @@ Every client subcommand takes one or more --admin ADDR (a node's admin socket);
 they are tried in turn, so a command still works after one node is killed.
 
 --nodes, --port-base, --relay-base, --secret, and --shards must be the same on
-every node. A flag of another mechanism is an error. Set --secret to one of
-your own on any network you share: who knows it joins the cluster.
+every node. A flag of another mechanism is an error.
+
+--secret is the cluster's: who knows it joins, and opens the relay into every
+machine. It has no default, and a node whose --bind-host is not loopback does
+not start without it. The gateway takes the same one.
 
 The admin socket asks for no credentials: whoever reaches ADDR commands every
 machine. Keep it on loopback.
@@ -137,7 +140,7 @@ fn node_config(args: &[String]) -> Result<NodeConfig, String> {
             "--data" => opts.data = next(&mut rest, flag)?.into(),
             "--bind-host" => opts.bind_host = next(&mut rest, flag)?,
             "--port-base" => opts.port_base = parse(flag, &next(&mut rest, flag)?)?,
-            "--secret" => opts.cluster_secret = next(&mut rest, flag)?,
+            "--secret" => opts.cluster_secret = Some(next(&mut rest, flag)?),
             "--shards" => opts.shards = parse(flag, &next(&mut rest, flag)?)?,
             "--firecracker" => opts.firecracker = next(&mut rest, flag)?,
             "--kernel" => opts.kernel = next(&mut rest, flag)?,

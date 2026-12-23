@@ -118,7 +118,7 @@ The plug points a gateway is built over, `MachineAuthority` and `ChannelBackend`
 
 A guest answers only on the node that runs its machine. The relay is the boundary through which a gateway on another host opens a channel to it. Each node serves one, and only a node knows whether a machine runs on it, so a gateway asks the nodes in turn.
 
-The opener writes the stamp of `machine.relay` (compatibility §4), the cluster secret, and the persistent machine's key. The node answers with the stamp, a verdict byte, and a reason. The secret, the key, and the reason are each a `u32` little-endian length, then at most 4,096 bytes. The verdicts are `0`, open; `1`, absent, for a machine the node does not run; and `2`, refused. After an open verdict the connection is one channel of the guest wire, its header first (machine-host §3.2).
+The opener writes the stamp of `machine.relay` (compatibility §4), the cluster secret, and the persistent machine's key. The node answers with the stamp, a verdict byte, and a reason. The secret, the key, and the reason are each a `u32` little-endian length, then at most 4,096 bytes. A cluster without a secret writes an empty one. The verdicts are `0`, open; `1`, absent, for a machine the node does not run; and `2`, refused. After an open verdict the connection is one channel of the guest wire, its header first (machine-host §3.2).
 
 Both ends:
 
@@ -127,7 +127,8 @@ Both ends:
 
 The node's side:
 
-- It MUST refuse an opener whose secret is not the cluster's, and MUST reach no guest for it.
+- It MUST refuse an opener whose secret is not the cluster's, an absent one included, and MUST reach no guest for it.
+- It MUST NOT listen off loopback without a cluster secret (actor-cluster §10), at any point of its start.
 - It MUST answer absent for a machine it does not run, and refused for one it runs and cannot reach. A node with no mechanism, which hosts machines without guests for a test or a demonstration, MAY answer refused for every name, to say why. The machines a node runs are those its present process started and has not stopped. One that an earlier process left is absent, whatever its name: no capture reads its workspace, so a session in it would lose every write.
 - It MUST copy an open channel in both directions without interpreting it, and MUST end the channel when either end closes.
 

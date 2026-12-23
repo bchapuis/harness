@@ -28,6 +28,7 @@ pub use environment::OsEntropy;
 pub use environment::TokioClock;
 pub use environment::TokioSpawner;
 pub use node::NodeConfig;
+pub use node::listen;
 pub use node::start;
 pub use node::stop;
 pub use node::stop_signal;

@@ -113,8 +113,9 @@ pub struct TcpConfig {
     pub peers: BTreeMap<NodeId, SocketAddr>,
     /// Both ends must name the same codec (actor §3.4).
     pub codec: Codec,
-    /// A peer that presents another secret is refused (actor-cluster §10).
-    pub cluster_secret: String,
+    /// A peer that presents another is refused, and none matches only none
+    /// (actor-cluster §10). [`crate::listen`] keeps a node with none on loopback.
+    pub cluster_secret: Option<String>,
     /// When set, the only nodes that may associate (actor-cluster §10).
     pub allowlist: Option<BTreeSet<NodeId>>,
     pub encryption: Encryption,
@@ -177,6 +178,7 @@ struct Hello {
     node: NodeId,
     advertise_addr: SocketAddr,
     codec_name: String,
+    /// Empty when the sender has none.
     cluster_secret: String,
 }
 
@@ -346,7 +348,7 @@ impl Shared {
             node: self.config.node,
             advertise_addr: self.config.advertise_addr,
             codec_name: self.config.codec.name().to_string(),
-            cluster_secret: self.config.cluster_secret.clone(),
+            cluster_secret: self.config.cluster_secret.clone().unwrap_or_default(),
         }
     }
 
@@ -362,7 +364,7 @@ impl Shared {
                 config.codec.name()
             )));
         }
-        if hello.cluster_secret != config.cluster_secret {
+        if hello.cluster_secret != config.cluster_secret.as_deref().unwrap_or_default() {
             return Err(invalid("cluster secret mismatch"));
         }
         if let Some(allowlist) = &config.allowlist
@@ -731,7 +733,7 @@ mod tests {
             advertise_addr: addr(7401),
             peers: peers.iter().copied().collect(),
             codec: actor_serialization::Codec::Json,
-            cluster_secret: "secret".to_string(),
+            cluster_secret: Some("secret".to_string()),
             allowlist: None,
             encryption: Encryption::PlaintextTrusted,
         }
@@ -997,7 +999,7 @@ mod tests {
 
     #[tokio::test]
     async fn both_ends_report_a_refusal_once_with_its_reason() {
-        let (me, b) = refused(|b| b.cluster_secret = "another".to_string()).await;
+        let (me, b) = refused(|b| b.cluster_secret = Some("another".to_string())).await;
         assert_eq!((me.len(), b.len()), (1, 1));
         assert!(me[0].contains("refused a peer at 127.0.0.1: cluster secret"));
         assert!(b[0].contains("cannot associate") && b[0].contains("cluster secret"));

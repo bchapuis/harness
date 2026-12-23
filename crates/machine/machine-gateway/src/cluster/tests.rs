@@ -93,7 +93,7 @@ async fn system(port_base: u16, id: u64, membership: Membership) -> TcpCluster {
         bind_host: "127.0.0.1".to_string(),
         advertise_host: None,
         port_base,
-        cluster_secret: "test".to_string(),
+        cluster_secret: Some("test".to_string()),
         codec: Codec::Postcard,
         events: Arc::new(()),
         encryption: Encryption::PlaintextTrusted,

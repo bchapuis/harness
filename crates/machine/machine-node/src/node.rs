@@ -65,7 +65,8 @@ pub struct NodeConfig {
     pub admin: Option<String>,
     /// Node `i`'s transport port is `port_base + i - 1`.
     pub port_base: u16,
-    pub cluster_secret: String,
+    /// Guards the transport and the relay. Absent on loopback only.
+    pub cluster_secret: Option<String>,
     /// The same on every node: a name must hash to the same shard.
     pub shards: usize,
     /// Required: nobody gets the fake machine by not saying.
@@ -91,9 +92,7 @@ impl Default for NodeConfig {
             peer_hosts: BTreeMap::new(),
             admin: None,
             port_base: 7601,
-            // A fixed wire default, older than this crate's rename: nodes
-            // and the scripts that rely on it must keep agreeing.
-            cluster_secret: "machine-standalone".to_string(),
+            cluster_secret: None,
             shards: EntityConfig::default().shards,
             mechanism: None,
             firecracker: "firecracker".to_string(),
@@ -145,7 +144,10 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     // Bound before the node joins, and served once it has: an address in use or
     // a host that does not resolve must not take a node out of its cluster.
     let relay_port = relay_port(opts.relay_base, opts.id)?;
-    let relay_listener = bind("relay", &opts.bind_host, relay_port).await?;
+    let secret = opts.cluster_secret.as_deref();
+    let relay_listener = actor_runtime::listen(&opts.bind_host, relay_port, secret)
+        .await
+        .map_err(|e| format!("relay: {e}"))?;
     let admin_listener = match &opts.admin {
         None => None,
         Some(addr) => {
@@ -272,7 +274,8 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     };
     tokio::spawn(relay::serve(
         relay_listener,
-        opts.cluster_secret.clone(),
+        // The relay reads no secret as an empty one (machine §3.5).
+        opts.cluster_secret.clone().unwrap_or_default(),
         connect_guest,
     ));
     if opts.clients.is_empty() {
@@ -293,14 +296,6 @@ fn relay_port(relay_base: u16, id: u64) -> Result<u16, String> {
         .ok_or_else(|| format!("--id {id} has no relay port above --relay-base {relay_base}"))
 }
 
-/// Listen on `host`: a name, or an address with or without an IPv6 one's
-/// brackets.
-async fn bind(what: &str, host: &str, port: u16) -> Result<tokio::net::TcpListener, String> {
-    let inner = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
-    let listener = tokio::net::TcpListener::bind((inner.unwrap_or(host), port)).await;
-    listener.map_err(|e| format!("bind {what} {host} port {port}: {e}"))
-}
-
 /// The observability stream on stderr: membership and reachability
 /// transitions. Dispatch-level actor events are swallowed as noise.
 struct StderrEvents {
@@ -319,11 +314,8 @@ impl EventSink for StderrEvents {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_relay_binds_a_host_name_and_an_address() {
-        for host in ["localhost", "127.0.0.1"] {
-            bind("relay", host, 0).await.expect(host);
-        }
+    #[test]
+    fn a_relay_port_follows_the_node_id() {
         assert_eq!(relay_port(7651, 3), Ok(7653));
         assert!(relay_port(u16::MAX, 2).is_err());
         assert!(relay_port(7651, u64::MAX).is_err());
@@ -343,7 +335,28 @@ mod tests {
             ..NodeConfig::default()
         };
         let failed = run(opts).await.expect_err("the port is taken");
-        assert!(failed.contains("bind relay"), "{failed}");
+        assert!(failed.contains("relay: bind"), "{failed}");
+        assert!(!data.path().join("node").exists(), "nothing was started");
+    }
+
+    /// The relay reaches into guests, and it is bound before the runtime
+    /// starts.
+    #[tokio::test]
+    async fn no_secret_off_loopback_fails_the_node_and_leaves_no_relay() {
+        let data = tempfile::tempdir().expect("tempdir");
+        let free = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let relay = free.expect("bind").local_addr().expect("address");
+        let opts = NodeConfig {
+            id: 1,
+            data: data.path().join("node"),
+            mechanism: Some(Mechanism::Fake),
+            bind_host: "0.0.0.0".to_string(),
+            relay_base: relay.port(),
+            ..NodeConfig::default()
+        };
+        let failed = run(opts).await.expect_err("no secret");
+        assert!(failed.contains("not loopback"), "{failed}");
+        assert!(tokio::net::TcpStream::connect(relay).await.is_err());
         assert!(!data.path().join("node").exists(), "nothing was started");
     }
 }

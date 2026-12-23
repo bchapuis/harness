@@ -282,6 +282,8 @@ This section is for an operator. Three or more `machine-node` nodes host machine
 
 One or more `machine-gateway` processes join the same transport as non-voting members that host nothing. Each terminates SSH, reads a machine's keys and journals its attachments through the machine entity, and bridges a session's channels through the relay of the node that runs the machine. A client connects to any gateway, whichever node leads its machine.
 
+The nodes and the gateways share one cluster secret, set with `--secret`, and refuse a process that presents another or none. The secret guards the relays too, which lead into every machine. Without a secret, a node or a gateway starts only when it listens on loopback, as in the demo.
+
 ```text
  ssh ──▶ machine-gateway ──┐ (cluster client: no votes, no entities)
               │            ▼

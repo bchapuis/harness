@@ -34,8 +34,9 @@ options (defaults in parentheses):
                         One per port, because SSH presents the host key before
                         any user name could pick a machine.
   --ssh-host <host>     interface the SSH ports bind             (127.0.0.1)
-  --secret <s>          cluster secret; must match the nodes' --secret
-                                                            (machine-standalone)
+  --secret <s>          cluster secret; must match the nodes' --secret, which
+                        also opens their relays. Required unless --bind-host
+                        is loopback                                  (none)
   --id <n>              this gateway's node id, OUTSIDE 1..=--nodes; each node
                         must admit it with --client <n>=<host>   (100)
   --nodes <n>           the voter roster size (nodes are 1..=n)   (3)
@@ -72,8 +73,7 @@ async fn main() {
 async fn run(args: &[String]) -> Result<(), String> {
     let mut ports: BTreeMap<u16, String> = BTreeMap::new();
     let mut ssh_host = "127.0.0.1".to_string();
-    // The nodes' own default, so a loopback cluster needs no flag.
-    let mut secret = "machine-standalone".to_string();
+    let mut secret: Option<String> = None;
     let mut node_id: u64 = 100;
     let mut nodes: u64 = 3;
     let mut peer_hosts: BTreeMap<NodeId, String> = BTreeMap::new();
@@ -97,7 +97,7 @@ async fn run(args: &[String]) -> Result<(), String> {
                 ports.insert(parse(flag, port)?, machine.to_string());
             }
             "--ssh-host" => ssh_host = value.clone(),
-            "--secret" => secret = value.clone(),
+            "--secret" => secret = Some(value.clone()),
             "--id" => node_id = parse(flag, value)?,
             "--nodes" => nodes = parse(flag, value)?,
             "--peer" => {
@@ -166,7 +166,8 @@ async fn run(args: &[String]) -> Result<(), String> {
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
 
-    let relays = Relays::new(relays, secret);
+    // The relays read no secret as an empty one (machine §3.5).
+    let relays = Relays::new(relays, secret.unwrap_or_default());
     let gateway = Arc::new(ClusterGateway::new(system.clone(), machines, relays));
     let mut listeners = Vec::new();
     for (port, name) in &ports {

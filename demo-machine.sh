@@ -15,7 +15,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 DATA=${MACHINE_DATA:-./machine-data}
-SECRET=${MACHINE_SECRET:-machine-standalone}
+# Every port here is on loopback, where a cluster needs no secret.
+SECRET=()
+if [ -n "${MACHINE_SECRET:-}" ]; then SECRET=(--secret "$MACHINE_SECRET"); fi
 MACHINE=${MACHINE_NAME:-dev-box}
 PORT_BASE=${MACHINE_PORT_BASE:-7601}
 SSH_PORT=${MACHINE_SSH_PORT:-2222}
@@ -156,7 +158,7 @@ trap cleanup EXIT INT TERM
 # the relay the gateway reaches its machines through.
 echo "▸ booting three nodes (logs in $DATA/node*.log)"
 for i in 1 2 3; do
-  "$BIN" node --id "$i" --nodes 3 --data "$DATA/node$i" --secret "$SECRET" \
+  "$BIN" node --id "$i" --nodes 3 --data "$DATA/node$i" ${SECRET[@]+"${SECRET[@]}"} \
     --port-base "$PORT_BASE" --mechanism "$MECHANISM" ${MECHANISM_ARGS[@]+"${MECHANISM_ARGS[@]}"} \
     --client "$GATEWAY_ID=127.0.0.1" --relay-base "$RELAY_BASE" \
     --admin "127.0.0.1:$((ADMIN_BASE + i - 1))" \
@@ -173,7 +175,7 @@ done
 # One gateway, and it could be several: it holds no key and no machine, and
 # serves the machine whichever node leads it.
 echo "▸ starting the gateway (log in $DATA/gateway.log)"
-"$GATEWAY" --ssh "$SSH_PORT=$MACHINE" --id "$GATEWAY_ID" --nodes 3 --secret "$SECRET" \
+"$GATEWAY" --ssh "$SSH_PORT=$MACHINE" --id "$GATEWAY_ID" --nodes 3 ${SECRET[@]+"${SECRET[@]}"} \
   --port-base "$PORT_BASE" --relay-base "$RELAY_BASE" > "$DATA/gateway.log" 2>&1 &
 GATEWAY_PID=$!
 PIDS+=($GATEWAY_PID)
