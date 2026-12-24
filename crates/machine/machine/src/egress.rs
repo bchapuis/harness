@@ -2,9 +2,9 @@
 //! machine, an nftables table that decides what the tap may reach, and a
 //! masquerade out the node's uplink.
 //!
-//! A guest needs nothing from its node over IP. The kernel command line gives
-//! it its address and gateway, it resolves names against whatever resolver its
-//! image names, and the node reaches its guest over vsock. So the table drops
+//! A guest needs nothing from its node over IP. The mechanism gives it its
+//! address and gateway, it resolves names against whatever resolver its image
+//! names, and the node reaches its guest without a network. So the table drops
 //! every packet the tap addresses to the node, and forwards a packet only out
 //! the uplink.
 //!
@@ -82,13 +82,16 @@ impl std::fmt::Display for Cidr {
     }
 }
 
+/// The prefix length of the subnet each machine takes from the pool: the tap's
+/// address, which is the guest's gateway, then the guest's.
+pub(crate) const SUBNET_PREFIX: u8 = 30;
+
 /// A node's egress configuration. Giving a node one is what turns egress on.
 #[derive(Clone, Debug)]
 pub struct EgressConfig {
     cluster: Vec<Cidr>,
     uplink: String,
-    /// Where the guests' subnets start. Each machine takes a /30: the tap's
-    /// address, which is the guest's gateway, then the guest's.
+    /// Where the guests' subnets start.
     pool_base: Ipv4Addr,
     /// How many machines may hold a subnet at once.
     pool_slots: u32,
@@ -108,9 +111,9 @@ impl EgressConfig {
         if uplink.is_empty() || uplink.len() > 15 || !uplink.chars().all(is_name_char) {
             return Err(format!("uplink `{uplink}`: not an interface name"));
         }
-        if pool.prefix > 30 {
+        if pool.prefix > SUBNET_PREFIX {
             return Err(format!(
-                "pool `{pool}`: narrower than the /30 one machine takes"
+                "pool `{pool}`: narrower than the /{SUBNET_PREFIX} one machine takes"
             ));
         }
         if u32::from(pool.addr) & (u32::MAX >> pool.prefix) != 0 {
@@ -123,7 +126,7 @@ impl EgressConfig {
             cluster,
             uplink: uplink.to_string(),
             pool_base: pool.addr,
-            pool_slots: 1 << (30 - pool.prefix),
+            pool_slots: 1 << (SUBNET_PREFIX - pool.prefix),
         })
     }
 }
@@ -251,11 +254,10 @@ pub(crate) struct Wired {
     names: Names,
     /// The guest's address, which its traffic carries up to the masquerade.
     pub guest: Ipv4Addr,
+    /// The tap's address, where the guest sends what leaves its subnet.
+    pub gateway: Ipv4Addr,
     /// The guest's MAC: locally administered, stable per machine.
     pub guest_mac: String,
-    /// The kernel argument that configures the guest's `eth0`, so the image
-    /// needs no DHCP client.
-    pub boot_arg: String,
     slot: u32,
     egress: Arc<Egress>,
 }
@@ -282,7 +284,7 @@ impl Egress {
             used.insert(slot);
             slot
         };
-        let (host, guest) = addresses(config.pool_base, slot);
+        let (gateway, guest) = addresses(config.pool_base, slot);
         let mac = BlobId::of(machine.to_string().as_bytes());
         let mac = mac.as_bytes();
         // Built before the install, so a failed install is removed like any
@@ -290,21 +292,18 @@ impl Egress {
         let wired = Wired {
             names: Names::of(id),
             guest,
+            gateway,
             guest_mac: format!(
                 "02:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
                 mac[0], mac[1], mac[2], mac[3], mac[4]
             ),
-            boot_arg: format!("ip={guest}::{host}:255.255.255.252::eth0:off"),
             slot,
             egress: Arc::clone(self),
         };
         let (run, tap) = (&self.run, wired.tap());
         run("ip", &["tuntap", "add", "dev", tap, "mode", "tap"], "")?;
-        run(
-            "ip",
-            &["addr", "add", &format!("{host}/30"), "dev", tap],
-            "",
-        )?;
+        let address = format!("{gateway}/{SUBNET_PREFIX}");
+        run("ip", &["addr", "add", &address, "dev", tap], "")?;
         run("ip", &["link", "set", tap, "up"], "")?;
         // Without forwarding the kernel never consults the forward hook.
         run("sysctl", &["-w", "net.ipv4.ip_forward=1"], "")?;

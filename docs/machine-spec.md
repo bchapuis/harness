@@ -186,7 +186,7 @@ The gateway, how it authenticates a client, and how it bridges channels are spec
 - **Attributable:** the provider MUST be able to attribute egress flows to their persistent machine, in a form that can be joined with the attachment journal.
 - **Isolated:** whatever the policy grants, the path MUST NOT reach another machine's guest, an agent-sandbox environment, the host's services, or the cluster's control-plane and node-internal addresses, link-local and metadata endpoints included.
 - A policy change MUST apply no later than the machine's next boot; a provider MAY apply it sooner.
-- A node that cannot realize egress, whatever the cause, MUST boot the machine with no network device rather than fail the boot. A machine that ends while it boots with a device MUST be booted once more without one, since the mechanism can refuse the device only then.
+- A node that cannot realize egress, whatever the cause, a mechanism that supports no network (machine-host §3.1) included, MUST boot the machine with no network device rather than fail the boot. A machine that ends while it boots with a device MUST be booted once more without one, since the mechanism can refuse the device only then.
 
 ## 6. Durability
 

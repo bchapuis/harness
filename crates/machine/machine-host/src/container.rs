@@ -160,9 +160,9 @@ impl MachineHost for ContainerHost {
                     "no runner image configured".to_string(),
                 ));
             }
-            if spec.tap.is_some() {
+            if spec.network.is_some() {
                 return Err(HostError::Mechanism(
-                    "a container cannot take a host tap".to_string(),
+                    "a container cannot have a network".to_string(),
                 ));
             }
             // Absolute: docker reads a relative bind source as a volume name.

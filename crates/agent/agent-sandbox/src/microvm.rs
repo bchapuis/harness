@@ -297,7 +297,7 @@ impl NativeMicroVm {
             workspace: self.files.path().to_path_buf(),
             vcpus: VCPUS,
             memory_mib: MEMORY_MIB,
-            tap: None,
+            network: None,
         };
         let booted = machine_host::boot(&*self.config.host, spec).await;
         Ok(Booted {

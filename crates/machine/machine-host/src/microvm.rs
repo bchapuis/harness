@@ -11,6 +11,7 @@
 
 use std::io::ErrorKind;
 use std::io::Write;
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use crate::MachineHost;
 use crate::MachineName;
 use crate::MachineSpec;
 use crate::Mount;
+use crate::Network;
 
 /// The kernel's arguments, a part of what a machine image can count on
 /// (machine-host §3.1): the image is the root drive, writable, and its own
@@ -62,6 +64,16 @@ async fn control_dir(prefix: &str, key: &str) -> Result<PathBuf, HostError> {
     Ok(dir)
 }
 
+/// The kernel's `ip=` argument, which addresses the guest's `eth0` before its
+/// init runs. Empty are the boot server and the host name, and `off` has the
+/// kernel ask no server for an address.
+fn ip_arg(network: &Network) -> String {
+    let Network { guest, gateway, .. } = network;
+    let host_bits = u32::MAX.checked_shr(network.prefix.into()).unwrap_or(0);
+    let netmask = Ipv4Addr::from(!host_bits);
+    format!("ip={guest}::{gateway}:{netmask}::eth0:off")
+}
+
 /// The `--config-file` document Firecracker boots `spec` from: one writable
 /// root drive, a vsock device, and at most one network device.
 fn config_json(kernel: &Path, spec: &MachineSpec, control: &Path) -> Value {
@@ -83,12 +95,12 @@ fn config_json(kernel: &Path, spec: &MachineSpec, control: &Path) -> Value {
             "uds_path": control.join("v.sock").display().to_string(),
         },
     });
-    if let Some(tap) = &spec.tap {
-        boot_args = format!("{boot_args} {}", tap.boot_arg);
+    if let Some(network) = &spec.network {
+        boot_args = format!("{boot_args} {}", ip_arg(network));
         document["network-interfaces"] = json!([{
             "iface_id": "eth0",
-            "host_dev_name": tap.device,
-            "guest_mac": tap.guest_mac,
+            "host_dev_name": network.host_device,
+            "guest_mac": network.guest_mac,
         }]);
     }
     document["boot-source"] = json!({
@@ -308,7 +320,7 @@ impl MachineHost for MicroVmHost {
         Grade::Hardware
     }
 
-    fn accepts_tap(&self) -> bool {
+    fn supports_network(&self) -> bool {
         true
     }
 
@@ -397,7 +409,6 @@ async fn connect_port(control: PathBuf, port: u32) -> Result<Box<dyn Duplex>, Ho
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Tap;
 
     fn spec() -> MachineSpec {
         MachineSpec {
@@ -406,7 +417,17 @@ mod tests {
             workspace: "/ws".into(),
             vcpus: 2,
             memory_mib: 256,
-            tap: None,
+            network: None,
+        }
+    }
+
+    fn network(prefix: u8) -> Network {
+        Network {
+            host_device: "hm-1234".into(),
+            guest_mac: "02:00:ac:10:00:02".into(),
+            guest: Ipv4Addr::new(172, 31, 0, 2),
+            gateway: Ipv4Addr::new(172, 31, 0, 1),
+            prefix,
         }
     }
 
@@ -427,19 +448,28 @@ mod tests {
         assert_eq!(document["vsock"]["uds_path"], "/ctl/v.sock");
         assert!(document.get("network-interfaces").is_none());
 
-        spec.tap = Some(Tap {
-            device: "hm-1234".into(),
-            guest_mac: "02:00:ac:10:00:02".into(),
-            boot_arg: "ip=10.0.0.2".into(),
-        });
+        spec.network = Some(network(30));
         let document = config_json(Path::new("/k/vmlinux"), &spec, Path::new("/ctl"));
         let nic = &document["network-interfaces"][0];
         assert_eq!(nic["host_dev_name"], "hm-1234");
         assert_eq!(nic["guest_mac"], "02:00:ac:10:00:02");
         assert_eq!(
             document["boot-source"]["boot_args"],
-            format!("{BOOT_ARGS} ip=10.0.0.2")
+            "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/vda rw \
+             ip=172.31.0.2::172.31.0.1:255.255.255.252::eth0:off"
         );
+    }
+
+    #[test]
+    fn the_kernel_is_given_the_prefix_as_a_netmask() {
+        for (prefix, netmask) in [
+            (0, "0.0.0.0"),
+            (20, "255.255.240.0"),
+            (32, "255.255.255.255"),
+        ] {
+            let expected = format!("ip=172.31.0.2::172.31.0.1:{netmask}::eth0:off");
+            assert_eq!(ip_arg(&network(prefix)), expected);
+        }
     }
 
     /// A VMM that runs the shell's `script`.

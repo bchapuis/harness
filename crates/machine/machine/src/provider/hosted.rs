@@ -29,7 +29,7 @@ use machine_host::LiveMachine;
 use machine_host::MachineHost;
 use machine_host::MachineName;
 use machine_host::MachineSpec;
-use machine_host::Tap;
+use machine_host::Network;
 use machine_host::container::ContainerHost;
 use machine_host::microvm::MicroVmHost;
 use machine_host::mount;
@@ -127,8 +127,7 @@ impl Drop for Root {
 impl HostedProvider {
     /// `node` scopes the machines' names, and `roots` is the directory, this
     /// node's own, that holds each running machine's root. One gets a network
-    /// device only with an `egress` configuration and a host that accepts a
-    /// tap.
+    /// only with an `egress` configuration and a host that supports it.
     ///
     /// The machines an earlier process of this node left running are stopped
     /// first and their egress removed. One that might still run fails the
@@ -151,7 +150,7 @@ impl HostedProvider {
         egress: Option<EgressConfig>,
         run: egress::Run,
     ) -> Result<HostedProvider, ProviderError> {
-        let egress = egress.filter(|_| host.accepts_tap());
+        let egress = egress.filter(|_| host.supports_network());
         let egress = egress.map(|config| Egress::new(config, Arc::clone(&run)));
         let (node, roots) = (node.into(), roots.into());
         let failed = |e| ProviderError(format!("roots {}: {e}", roots.display()));
@@ -184,7 +183,7 @@ impl HostedProvider {
                     let name = name.as_str();
                     ProviderError(format!("{name}, left by an earlier process: {e}"))
                 })?;
-                if self.host.accepts_tap()
+                if self.host.supports_network()
                     && let Err(e) = egress::remove(run, id)
                 {
                     eprintln!("machine egress: {id}, left by an earlier process: {e}");
@@ -267,7 +266,7 @@ impl MachineProvider for HostedProvider {
             workspace: spec.workspace.clone(),
             vcpus: spec.vcpus,
             memory_mib: spec.memory_mib,
-            tap: None,
+            network: None,
         };
         Box::pin(async move {
             let base_image = PathBuf::from(spec.base_image);
@@ -295,14 +294,16 @@ impl MachineProvider for HostedProvider {
                         })
                         .ok()
                 });
-                machine_spec.tap = wired.as_ref().map(|wired| Tap {
-                    device: wired.tap().to_owned(),
+                machine_spec.network = wired.as_ref().map(|wired| Network {
+                    host_device: wired.tap().to_owned(),
                     guest_mac: wired.guest_mac.clone(),
-                    boot_arg: wired.boot_arg.clone(),
+                    guest: wired.guest,
+                    gateway: wired.gateway,
+                    prefix: egress::SUBNET_PREFIX,
                 });
                 match machine_host::boot(&*host, machine_spec.clone()).await {
                     Ok(live) => break (root, wired, live),
-                    // A VMM that cannot open its tap exits.
+                    // Only now can the mechanism refuse the network.
                     Err(HostError::Gone(e)) if wired.is_some() => {
                         eprintln!("machine egress: {machine} boots again without a NIC: {e}");
                         egress = None;
@@ -447,10 +448,12 @@ mod tests {
         up: Mutex<Vec<String>>,
         /// Whether a stop fails, as with a daemon that is down.
         stuck: std::sync::atomic::AtomicBool,
-        /// The tap each machine was started with.
-        taps: Mutex<Vec<Option<String>>>,
-        /// Whether a machine with a tap exits at once.
-        refuses_taps: std::sync::atomic::AtomicBool,
+        /// The network each machine was started with.
+        networks: Mutex<Vec<Option<Network>>>,
+        /// Whether a machine with a network exits at once.
+        refuses_networks: std::sync::atomic::AtomicBool,
+        /// Whether its machines can have no network, as containers cannot.
+        no_network: bool,
     }
 
     impl Scribbler {
@@ -464,23 +467,24 @@ mod tests {
             Grade::SharedKernel
         }
 
-        fn accepts_tap(&self) -> bool {
-            true
+        fn supports_network(&self) -> bool {
+            !self.no_network
         }
 
         fn start(
             &self,
             spec: MachineSpec,
         ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
-            let refuses = self.refuses_taps.load(std::sync::atomic::Ordering::Relaxed);
-            let tap = spec.tap.map(|tap| tap.device);
-            let refused = refuses && tap.is_some();
-            self.taps.lock().unwrap().push(tap);
+            let refuses = self
+                .refuses_networks
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let refused = refuses && spec.network.is_some();
+            self.networks.lock().unwrap().push(spec.network);
             let found = std::fs::read(&spec.image).expect("a root");
             self.found.lock().unwrap().push(found);
             std::fs::write(&spec.image, b"scribbled by the guest").expect("write the root");
             if refused {
-                return Box::pin(async { Err(HostError::Gone("no such tap".into())) });
+                return Box::pin(async { Err(HostError::Gone("no such device".into())) });
             }
             self.up.lock().unwrap().push(spec.name.as_str().to_owned());
             let (mount, held) = (Mount::Shared, Mutex::new(Vec::new()));
@@ -641,9 +645,10 @@ mod tests {
             let running = provider.start(boot_spec(&base)).await.expect("boot");
             std::mem::forget(running);
         }
-        let taps = host.taps.lock().unwrap().clone();
-        let tap = taps[0].as_ref().expect("a tap");
-        assert_ne!(taps[0], taps[1], "each node has names of its own");
+        let networks = host.networks.lock().unwrap().clone();
+        let device = |at: usize| &networks[at].as_ref().expect("a network").host_device;
+        let tap = device(0);
+        assert_ne!(tap, device(1), "each node has names of its own");
 
         let (_provider, commands) = wired_provider(&host, "n1", &one).await;
         let table = format!("egress_{}", tap.replace('-', "_"));
@@ -656,21 +661,66 @@ mod tests {
         );
     }
 
-    /// Machine §5.2: egress never fails a boot, the VMM's own refusal of the
-    /// tap included.
+    /// Machine §5.2: the machine is told the addresses its device was given.
     #[tokio::test]
-    async fn a_machine_whose_tap_is_refused_boots_without_one() {
+    async fn a_machine_with_egress_is_started_with_its_network() {
         let scratch = tempfile::tempdir().expect("tempdir");
         let base = scratch.path().join("base.img");
         std::fs::write(&base, b"the base image").expect("base image");
         let host = Arc::new(Scribbler::default());
-        host.refuses_taps
+        let (provider, commands) = wired_provider(&host, "n1", &scratch.path().join("1")).await;
+
+        let _running = provider.start(boot_spec(&base)).await.expect("boot");
+        let network = host.networks.lock().unwrap()[0].clone().expect("a network");
+        assert_eq!(network.guest.to_string(), "172.31.0.2");
+        assert_eq!(network.gateway.to_string(), "172.31.0.1");
+        assert_eq!(network.prefix, 30);
+        let tap = network.host_device;
+        assert_eq!(
+            commands.lock().unwrap()[..2],
+            [
+                format!("ip tuntap add dev {tap} mode tap"),
+                format!("ip addr add 172.31.0.1/30 dev {tap}")
+            ]
+        );
+    }
+
+    /// Machine §5.2: a node whose mechanism supports no network boots its
+    /// machines without one, and touches nothing of its host's network.
+    #[tokio::test]
+    async fn a_host_without_networks_boots_its_machines_without_one() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let base = scratch.path().join("base.img");
+        std::fs::write(&base, b"the base image").expect("base image");
+        let roots = scratch.path().join("1");
+        let host = Arc::new(Scribbler {
+            no_network: true,
+            ..Scribbler::default()
+        });
+        killed_node(&host, "n1", &roots, &base).await;
+
+        let (provider, commands) = wired_provider(&host, "n1", &roots).await;
+        let _running = provider.start(boot_spec(&base)).await.expect("boot");
+        assert_eq!(*host.networks.lock().unwrap(), [None, None]);
+        assert!(commands.lock().unwrap().is_empty());
+    }
+
+    /// Machine §5.2: egress never fails a boot, the mechanism's own refusal of
+    /// the network included.
+    #[tokio::test]
+    async fn a_machine_whose_network_is_refused_boots_without_one() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let base = scratch.path().join("base.img");
+        std::fs::write(&base, b"the base image").expect("base image");
+        let host = Arc::new(Scribbler::default());
+        host.refuses_networks
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let (provider, commands) = wired_provider(&host, "n1", &scratch.path().join("1")).await;
 
         let running = provider.start(boot_spec(&base)).await.expect("boot");
-        let tap = host.taps.lock().unwrap()[0].clone().expect("a tap");
-        assert_eq!(host.taps.lock().unwrap()[1..], [None]);
+        let networks = host.networks.lock().unwrap().clone();
+        let tap = &networks[0].as_ref().expect("a network").host_device;
+        assert_eq!(networks[1..], [None]);
         let found = host.found.lock().unwrap().clone();
         assert_eq!(found[1], b"the base image", "on a fresh root");
         let removed = format!("ip link del {tap}");

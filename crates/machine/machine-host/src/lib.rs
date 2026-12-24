@@ -21,6 +21,7 @@
 //! the directory. A microVM holds a copy, which [`mount`] (feature
 //! `workspace`) moves through the guest as a `machine_proto::workspace_tar`.
 
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,15 +121,19 @@ impl MachineName {
     }
 }
 
-/// A host tap for the machine's one network device (machine §5.2).
-#[derive(Clone, Debug)]
-pub struct Tap {
-    /// The tap's interface name on the host.
-    pub device: String,
+/// A machine's network (machine-host §3.1): one interface in the guest, which
+/// the mechanism addresses, so the image needs no DHCP client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Network {
+    /// The interface on the host that carries the guest's traffic. The caller
+    /// makes and removes it, since the caller's firewall rules name it. It is
+    /// a tap, the one kind a mechanism here can attach.
+    pub host_device: String,
     pub guest_mac: String,
-    /// The kernel `ip=` argument that addresses the guest's side, so the image
-    /// needs no DHCP client.
-    pub boot_arg: String,
+    pub guest: Ipv4Addr,
+    pub gateway: Ipv4Addr,
+    /// The length of the prefix `guest` and `gateway` share.
+    pub prefix: u8,
 }
 
 /// What varies per machine. The mechanism's own assets are the host's.
@@ -141,15 +146,17 @@ pub struct MachineSpec {
     pub workspace: PathBuf,
     pub vcpus: u8,
     pub memory_mib: u32,
-    pub tap: Option<Tap>,
+    /// None is no network device. A host that does not support a network
+    /// refuses to start a machine with one.
+    pub network: Option<Network>,
 }
 
 /// A node's mechanism (machine-host §3.1).
 pub trait MachineHost: Send + Sync + 'static {
     fn grade(&self) -> Grade;
 
-    /// Whether a machine here can take a [`Tap`].
-    fn accepts_tap(&self) -> bool {
+    /// Whether a machine here can have a [`Network`].
+    fn supports_network(&self) -> bool {
         false
     }
 

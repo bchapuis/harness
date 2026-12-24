@@ -746,7 +746,7 @@ async fn a_call_boots_a_machine_that_the_release_stops() {
     assert_ne!(up[0].image, base, "the base image serves other agents");
     assert_eq!(std::fs::read(&up[0].image).expect("root"), b"image");
     assert_eq!(up[0].memory_mib, MEMORY_MIB, "what admission counts");
-    assert!(up[0].tap.is_none(), "no network device");
+    assert!(up[0].network.is_none(), "no network device");
 
     sandbox.release().await;
     assert!(machines.up().is_empty());
@@ -831,7 +831,7 @@ async fn a_vm_found_dead_is_reported_before_it_is_replaced() {
         workspace: host.root.path().to_path_buf(),
         vcpus: VCPUS,
         memory_mib: MEMORY_MIB,
-        tap: None,
+        network: None,
     });
     let dead = dead.await.expect("start");
     while dead.alive().await {
