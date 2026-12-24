@@ -65,13 +65,14 @@ const MAX_INLINE_BYTES: usize = 64 << 10;
 /// content [`MAX_TREE_BYTES`] bounds and whose number nothing does.
 const MAX_RECORD_BYTES: usize = 8 << 20;
 
-/// The names a capture skips, at any depth of the tree (entity-facets §5.1): the
-/// workspace's exclusions. An entity type chooses
-/// them where it declares the facet: `Workspace` skips [`Caches`], and `Workspace<X>` skips
-/// `X`'s names. One type keeps one choice, so a later capture never reads an
-/// earlier one's files as deleted.
-pub trait Exclusions: Send + Sync + 'static {
-    const NAMES: &'static [&'static str];
+/// What a workspace keeps (entity-facets §5.1), which an entity type chooses
+/// where it declares the facet: `Workspace` follows [`Caches`], and
+/// `Workspace<P>` follows `P`.
+pub trait WorkspacePolicy: Send + Sync + 'static {
+    /// The names a capture skips, at any depth of the tree.
+    /// Fixed for a type: a later capture reads a name added here as the deletion
+    /// of what an earlier one kept under it.
+    const EXCLUDED: &'static [&'static str];
 
     /// Whether a write that no capture committed keeps the entity from
     /// hibernating. `false` gives such writes up: hibernation drops them. Only
@@ -83,8 +84,8 @@ pub trait Exclusions: Send + Sync + 'static {
 /// entity type chooses otherwise.
 pub struct Caches;
 
-impl Exclusions for Caches {
-    const NAMES: &'static [&'static str] = &[
+impl WorkspacePolicy for Caches {
+    const EXCLUDED: &'static [&'static str] = &[
         "node_modules",
         "target",
         ".venv",
@@ -99,9 +100,9 @@ impl Exclusions for Caches {
 /// same clock granule as the capture would otherwise go unseen.
 const STAT_TRUST_AGE: Duration = Duration::from_secs(2);
 
-/// The workspace facet, whose captures skip `X`'s names. Reach it through
+/// The workspace facet, whose captures skip `P`'s names. Reach it through
 /// [`EntityCtx::workspace`](crate::EntityCtx::workspace).
-pub struct Workspace<X = Caches>(PhantomData<fn() -> X>);
+pub struct Workspace<P = Caches>(PhantomData<fn() -> P>);
 
 /// A workspace operation failed; the handler maps it into its reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,9 +333,9 @@ impl WorkspaceStage {
     }
 }
 
-impl<G: Entity, X: Exclusions> FacetOf<G> for Workspace<X> {}
+impl<G: Entity, P: WorkspacePolicy> FacetOf<G> for Workspace<P> {}
 
-impl<X: Exclusions> Facet for Workspace<X> {
+impl<P: WorkspacePolicy> Facet for Workspace<P> {
     const TAG: u8 = 2;
     const PHYSICAL: bool = true;
 
@@ -466,11 +467,11 @@ impl<X: Exclusions> Facet for Workspace<X> {
     /// the facet of a write: whoever took the path may only read, and a sandbox
     /// can write after a capture.
     fn uncaptured(form: &WorkspaceForm) -> bool {
-        let Some(dir) = form.0.as_ref().filter(|_| X::HOLDS_UNCAPTURED) else {
+        let Some(dir) = form.0.as_ref().filter(|_| P::HOLDS_UNCAPTURED) else {
             return false;
         };
         let mut delta = WorkspaceStage::default();
-        match capture_into(dir, X::NAMES, &mut delta) {
+        match capture_into(dir, P::EXCLUDED, &mut delta) {
             Ok(_) => !delta.records.is_empty(),
             // Nothing is left to capture.
             Err(WorkspaceError::RootLost) => false,
@@ -677,20 +678,20 @@ pub struct WorkspaceTree {
 }
 
 /// The workspace accessor, from [`EntityCtx::workspace`](crate::EntityCtx::workspace).
-pub struct WorkspaceHandle<'a, G: Entity, X: Exclusions, I>
+pub struct WorkspaceHandle<'a, G: Entity, P: WorkspacePolicy, I>
 where
-    G::Facets: HasFacet<Workspace<X>, I>,
+    G::Facets: HasFacet<Workspace<P>, I>,
 {
     cell: &'a Arc<FacetCell<G::Facets>>,
-    _index: PhantomData<(fn() -> X, I)>,
+    _index: PhantomData<(fn() -> P, I)>,
 }
 
 impl<G: Entity> EntityCtx<G> {
     /// The entity's workspace. Compiles only when the entity declares [`Workspace`];
-    /// callers leave `X` and `I` inferred.
-    pub fn workspace<X: Exclusions, I>(&self) -> WorkspaceHandle<'_, G, X, I>
+    /// callers leave `P` and `I` inferred.
+    pub fn workspace<P: WorkspacePolicy, I>(&self) -> WorkspaceHandle<'_, G, P, I>
     where
-        G::Facets: HasFacet<Workspace<X>, I>,
+        G::Facets: HasFacet<Workspace<P>, I>,
     {
         WorkspaceHandle {
             cell: self.facet_cell(),
@@ -699,13 +700,13 @@ impl<G: Entity> EntityCtx<G> {
     }
 }
 
-impl<G: Entity, X: Exclusions, I> WorkspaceHandle<'_, G, X, I>
+impl<G: Entity, P: WorkspacePolicy, I> WorkspaceHandle<'_, G, P, I>
 where
-    G::Facets: HasFacet<Workspace<X>, I>,
+    G::Facets: HasFacet<Workspace<P>, I>,
 {
     /// The directory every sandbox tier runs in.
     pub fn dir_path(&self) -> Result<PathBuf, WorkspaceError> {
-        self.cell.with_form::<Workspace<X>, I, _>(|form| {
+        self.cell.with_form::<Workspace<P>, I, _>(|form| {
             form.0
                 .as_ref()
                 .map(|dir| dir.root.clone())
@@ -716,7 +717,7 @@ where
     /// The committed tree's size and digest. A capture staged by this command
     /// does not count until it commits.
     pub fn committed(&self) -> Result<WorkspaceTree, WorkspaceError> {
-        self.cell.with_form::<Workspace<X>, I, _>(|form| {
+        self.cell.with_form::<Workspace<P>, I, _>(|form| {
             let dir = form.0.as_ref().ok_or(WorkspaceError::NotMaterialized)?;
             let index = dir.index.lock().expect("workspace index lock");
             let nodes: Vec<(&String, u8, u32, BlobId)> = index
@@ -739,11 +740,11 @@ where
     /// Synchronous disk I/O, bounded by [`MAX_TREE_BYTES`]. Panics outside a
     /// command.
     pub fn capture(&self) -> Result<WorkspaceCapture, WorkspaceError> {
-        self.cell.with_overlay::<Workspace<X>, I, _>(|form, stage| {
+        self.cell.with_overlay::<Workspace<P>, I, _>(|form, stage| {
             let stage = stage
                 .expect("facet writes are only valid inside a command handler (entity-facets §4)");
             let dir = form.0.as_ref().ok_or(WorkspaceError::NotMaterialized)?;
-            capture_into(dir, X::NAMES, stage)
+            capture_into(dir, P::EXCLUDED, stage)
         })
     }
 
@@ -752,7 +753,7 @@ where
     /// The directory itself stays. Synchronous disk I/O. Panics outside a
     /// command.
     pub fn clear(&self) -> Result<(), WorkspaceError> {
-        self.cell.with_overlay::<Workspace<X>, I, _>(|form, stage| {
+        self.cell.with_overlay::<Workspace<P>, I, _>(|form, stage| {
             let stage = stage
                 .expect("facet writes are only valid inside a command handler (entity-facets §4)");
             let dir = form.0.as_ref().ok_or(WorkspaceError::NotMaterialized)?;

@@ -101,6 +101,9 @@ const BUGGY: u8 = 0; // reads a value never written
 const PINNED: u8 = 1; // vetoes idle hibernation
 const REFUSING: u8 = 2; // fails `started`
 const WATCHER: u8 = 3; // watches a dead peer when it starts at `WATCHED`
+const WORKING: u8 = 4; // has a task in flight for `WORK` after it starts
+
+const WORK: Duration = Duration::from_secs(1);
 
 /// The count that a `WATCHER` starts watching at.
 const WATCHED: i64 = 5;
@@ -131,6 +134,13 @@ impl<const Q: u8> Entity for Quirky<Q> {
         }
         if Q == WATCHER && ctx.state().value == WATCHED {
             ctx.watch(&ghost(ctx.system()));
+        }
+        if Q == WORKING {
+            let (awake, system) = (ctx.stay_awake(), ctx.system().clone());
+            ctx.system().launch(Box::pin(async move {
+                system.sleep(WORK).await;
+                drop(awake);
+            }));
         }
         Ok(())
     }
@@ -399,6 +409,24 @@ fn can_hibernate_vetoes_idle_hibernation() {
     sim.run_for(Duration::from_secs(1));
     assert_eq!(count(&recorder, activated), 1);
     assert_eq!(count(&recorder, deactivated), 0);
+}
+
+/// §8: work in flight holds its entity resident, and no longer than that.
+#[test]
+fn a_stay_awake_guard_holds_off_hibernation_until_it_is_dropped() {
+    let (sim, recorder, system) = local(10);
+    let working = system.entities::<Quirky<WORKING>>(EntityConfig {
+        idle_after: Duration::from_millis(10),
+        ..EntityConfig::default()
+    });
+    sim.spawner().launch(Box::pin(async move {
+        let _ = working.entity("w/0").ask(Add(1)).await;
+    }));
+    sim.run_for(WORK - Duration::from_millis(1));
+    assert_eq!(count(&recorder, activated), 1);
+    assert_eq!(count(&recorder, deactivated), 0, "the task is in flight");
+    sim.run_for(WORK);
+    assert_eq!(count(&recorder, deactivated), 1, "the task has ended");
 }
 
 /// §4: a failed `started` fails the command that triggered it, and leaves

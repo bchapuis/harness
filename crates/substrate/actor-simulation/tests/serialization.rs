@@ -14,6 +14,7 @@ use actor::CallError;
 use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
+use actor::host::ActorHost;
 use actor_cluster::Authorizer;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;

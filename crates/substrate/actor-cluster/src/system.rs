@@ -35,6 +35,7 @@ use actor::ReplyResult;
 use actor::Spawner;
 use actor::Terminated;
 use actor::host::ActorFactory;
+use actor::host::ActorHost;
 use actor::host::LocalHost;
 use actor::host::ReceptionistState;
 use actor::host::WatchDelivery;
@@ -750,6 +751,40 @@ where
     S: Spawner,
     T: Transport,
 {
+    fn node(&self) -> NodeId {
+        self.inner.host.node()
+    }
+
+    type Clock = C;
+
+    fn clock(&self) -> &C {
+        &self.inner.clock
+    }
+
+    fn launch(&self, task: BoxFuture<'static, ()>) {
+        self.inner.spawner.launch(task);
+    }
+
+    fn emit(&self, event: Event) {
+        self.inner.events.emit(event);
+    }
+
+    fn next_random(&self) -> u64 {
+        self.inner.entropy.next_u64()
+    }
+
+    fn codec(&self) -> Codec {
+        self.inner.codec
+    }
+}
+
+impl<C, E, S, T> ActorHost for ClusterSystem<C, E, S, T>
+where
+    C: Clock,
+    E: Entropy,
+    S: Spawner,
+    T: Transport,
+{
     fn spawn_factory<A: Actor<System = Self>>(
         &self,
         factory: ActorFactory<A>,
@@ -768,10 +803,6 @@ where
 
     fn in_rotation(&self, node: NodeId) -> bool {
         self.inner.membership.in_rotation(node)
-    }
-
-    fn codec(&self) -> Codec {
-        self.inner.codec
     }
 
     async fn remote_ask(
@@ -874,28 +905,6 @@ where
             };
             self.send_later(target.node(), frame);
         }
-    }
-
-    fn node(&self) -> NodeId {
-        self.inner.host.node()
-    }
-
-    fn next_random(&self) -> u64 {
-        self.inner.entropy.next_u64()
-    }
-
-    type Clock = C;
-
-    fn clock(&self) -> &C {
-        &self.inner.clock
-    }
-
-    fn launch(&self, task: BoxFuture<'static, ()>) {
-        self.inner.spawner.launch(task);
-    }
-
-    fn emit(&self, event: Event) {
-        self.inner.events.emit(event);
     }
 
     fn receptionist_state(&self) -> Arc<ReceptionistState> {

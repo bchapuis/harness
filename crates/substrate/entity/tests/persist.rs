@@ -84,7 +84,7 @@ impl<S: EntitySystem> Entity for Sum<S> {
 
     async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
         let trace = Arc::clone(&self.trace);
-        ctx.on_commit(move || trace.lock().unwrap().push("committed".into()));
+        ctx.on_commit(move |_| trace.lock().unwrap().push("committed".into()));
         Ok(())
     }
 

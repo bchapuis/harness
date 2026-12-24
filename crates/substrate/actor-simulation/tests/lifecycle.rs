@@ -21,6 +21,7 @@ use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
 use actor::StopReason;
+use actor::host::ActorHost;
 use actor_simulation::SimNode;
 use actor_simulation::SimSystem;
 use serde::Deserialize;

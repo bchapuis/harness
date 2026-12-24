@@ -13,6 +13,7 @@ use crate::actor::Actor;
 use crate::actor::Handler;
 use crate::error::CallError;
 use crate::event::Event;
+use crate::host::ActorHost;
 use crate::id::ActorId;
 use crate::id::NodeId;
 use crate::mailbox::Mailbox;

@@ -3,10 +3,10 @@
 //!
 //! A consumer implements [`Workflow`] beside its [`Entity`], holds a
 //! [`WorkflowEngine`], and forwards to it: [`WorkflowEngine::started`]
-//! from `started`, [`WorkflowEngine::quiescent`] from `can_hibernate`,
-//! [`WorkflowEngine::advance`] from its [`Tick`] handler, and
+//! from `started`, [`WorkflowEngine::advance`] from its [`Tick`] handler, and
 //! [`WorkflowEngine::settled`] from its [`Settled`] handler. Its other handlers
-//! only persist: each commit re-enters the cycle by itself. One that wants
+//! only persist: each commit re-enters the cycle by itself, and the entity stays
+//! resident until the work is done. One that wants
 //! the work at rest tried again calls [`WorkflowEngine::wake`], and one whose
 //! launches need a resource asks [`WorkflowEngine::awaits_interruption`] which
 //! keys will not launch.
@@ -213,9 +213,9 @@ pub enum WorkflowEvent {
     },
 }
 
-/// An activation-scoped resource (§7). Passive: the holder vetoes hibernation
-/// while [`is_opening`](Binding::is_opening), settles the effects a failed open
-/// strands, and releases it from `stopped`.
+/// An activation-scoped resource (§7). Passive: the task that opens it holds a
+/// [`StayAwake`](entity::StayAwake), and the holder settles the effects a failed
+/// open strands and releases it from `stopped`.
 pub struct Binding<T>(Slot<T>);
 
 enum Slot<T> {
@@ -274,8 +274,7 @@ impl<T> Binding<T> {
         self.0 = Slot::Failed(why.into());
     }
 
-    /// A failed open does not veto hibernation: it is settled, not awaited.
-    pub fn is_opening(&self) -> bool {
+    fn is_opening(&self) -> bool {
         matches!(self.0, Slot::Opening)
     }
 

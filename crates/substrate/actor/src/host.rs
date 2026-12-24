@@ -1,6 +1,8 @@
 //! The node's actor host: what an [`ActorSystem`] implementation is
 //! built from (actor §4, §5, §8, §9). It is not application API.
 //!
+//! A system implements [`ActorHost`], most of it over a [`LocalHost`].
+//!
 //! One [`LocalHost`] per node owns that node's actors. It assigns ids, runs
 //! one executor per actor over a bounded mailbox, applies supervision there,
 //! delivers inbound envelopes, and keeps the node's death watches.
@@ -27,6 +29,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use actor_serialization::Codec;
 use async_channel::Receiver;
@@ -52,14 +55,79 @@ use crate::id::NodeId;
 use crate::id::Path;
 use crate::mailbox::Inbox;
 use crate::mailbox::Mailbox;
+use crate::message::Manifest;
 use crate::rebind::with_decoding_system;
 pub use crate::receptionist::ReceptionistState;
+use crate::receptionist::Registration;
 use crate::registry::HandlerRegistry;
 use crate::reply::ReplyHandle;
 use crate::reply::ReplyResult;
 use crate::supervision::Fault;
 use crate::supervision::SupervisionDirective;
 use crate::system::ActorSystem;
+
+/// What a system's references, handler contexts, and receptionist stand on
+/// (actor §3.3): hosting its own actors, and carrying sends, watches, and
+/// registrations to other nodes. Application code goes through those three; a
+/// runtime layer that hosts actors for others can call it directly.
+///
+/// A single-node system answers every remote send `Unreachable` and keeps the
+/// bodies given here.
+pub trait ActorHost: Clone + Send + Sync + 'static {
+    /// Spawns an actor made by `factory` under `parent`, following the
+    /// lifecycle of actor §4. [`ActorSystem::spawn`], `spawn_with`, and their
+    /// [`Ctx`] twins all come here.
+    fn spawn_factory<A: Actor<System = Self>>(
+        &self,
+        factory: ActorFactory<A>,
+        parent: Option<ActorId>,
+    ) -> ActorRef<A>;
+
+    /// The mailbox of the live local actor of type `A` that holds `id`.
+    fn resolve_local<A: Actor<System = Self>>(&self, id: &ActorId) -> Option<Mailbox<A>>;
+
+    /// Whether `id` names an actor of this node, judged from the id alone.
+    fn is_local(&self, id: &ActorId) -> bool;
+
+    /// Whether `node` takes new work. A receptionist lists no actor on a node
+    /// that does not, though the node still answers a direct send.
+    fn in_rotation(&self, _node: NodeId) -> bool {
+        true
+    }
+
+    /// Sends an encoded ask to an actor on another node and awaits the
+    /// encoded reply, for at most `timeout`. [`ActorRef`] emits the ask's
+    /// events.
+    fn remote_ask(
+        &self,
+        recipient: &ActorId,
+        manifest: Manifest,
+        payload: Vec<u8>,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<Vec<u8>, CallError>> + Send;
+
+    /// Sends an encoded tell to an actor on another node.
+    fn remote_tell(
+        &self,
+        recipient: &ActorId,
+        manifest: Manifest,
+        payload: Vec<u8>,
+    ) -> impl Future<Output = Result<(), CallError>> + Send;
+
+    /// Registers `watcher`'s watch of `target` (actor §9). `deliver` runs at
+    /// once for a target already gone, and never blocks the caller.
+    fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery);
+
+    /// Ends `watcher`'s watch of `target`.
+    fn unwatch(&self, target: &ActorId, watcher: &ActorId);
+
+    /// The registrations behind [`ActorSystem::receptionist`].
+    fn receptionist_state(&self) -> Arc<ReceptionistState>;
+
+    /// Carries a registration to every other node (actor §3.7). A system with
+    /// one node has none to carry it to.
+    fn replicate_registration(&self, _registration: &Registration) {}
+}
 
 /// Makes an actor, and, when it was spawned from a factory, makes it again
 /// for each restart (actor §8).

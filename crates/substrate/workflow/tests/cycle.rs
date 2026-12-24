@@ -211,24 +211,30 @@ fn a_retracted_key_that_never_returns_does_not_hold_the_activation() {
 }
 
 #[test]
-fn a_tick_owed_behind_new_work_vetoes_hibernation() {
-    // §6, W7. Idle far out, so the activation that concluded quiescence is
-    // the one asked. Its last tick's yes is stale from the commit until the
-    // tick that follows it, and the hibernation check must not be told it.
-    let (sim, recorder, script, fanouts) = setup(53, Duration::from_secs(30));
+fn a_tick_owed_behind_new_work_holds_off_hibernation() {
+    // §6, W7. The activation concluded quiescence, and then commits new work
+    // past its idle window. The idle check runs before the tick that sees the
+    // work, and must not hibernate the entity on the earlier conclusion.
+    let idle = Duration::from_millis(500);
+    let (sim, recorder, script, fanouts) = setup(53, idle);
     ask(&sim, &fanouts, "job/3", request(vec![task(0)]));
-    sim.run_for(Duration::from_secs(5));
+    sim.run_for(Duration::from_millis(100));
     let events = recorder.events();
     assert!(
         announced_quiescence(&events) && !hibernated(&events),
         "the activation is quiescent and resident"
     );
 
-    let permitted = ask(&sim, &fanouts, "job/3", RequestAndCheck(vec![task(1)]));
-    assert!(!permitted, "new work is journaled and its tick has not run");
+    let (tasks, wait) = (vec![task(1)], idle * 4);
+    ask(&sim, &fanouts, "job/3", RequestLate { tasks, wait });
+    sim.run_for(Duration::from_millis(100));
+    assert_eq!(read_script(&script, |s| s.runs(1)), 1, "the work ran");
+    assert!(
+        !hibernated(&recorder.events()),
+        "in the activation that journaled it"
+    );
 
     sim.run_for(SETTLE);
-    assert_eq!(read_script(&script, |s| s.runs(1)), 1, "the work ran");
     assert!(
         hibernated(&recorder.events()),
         "and the entity rested again"

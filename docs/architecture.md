@@ -94,7 +94,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `Wal` | `wal` | `wal` | file-backed entity stores and Raft logs | boundary | wal §3.1 |
 | `Actor`, `Handler`, `Message` | `actor` | every actor and message type | the actor systems | plug point | actor §3.1 |
 | `ActorRef` and the handler context | `actor` | `actor` | every actor and caller | boundary | actor §3.2 |
-| `ActorSystem` | `actor` | `LocalSystem`, `ClusterSystem` | every layer above | plug point | actor §3.3 |
+| `ActorSystem`, `ActorHost` | `actor` | `LocalSystem`, `ClusterSystem` | every layer above | plug point | actor §3.3 |
 | `Codec` | `actor-serialization` | `actor-serialization`, as JSON or postcard | an actor system, chosen per system | boundary | actor §3.4 |
 | `Clock`, `Entropy`, `Spawner` | `actor` | `actor-runtime` in production, `actor-simulation` in simulation | every layer above | plug point | actor §3.5 |
 | `EventSink` | `actor` | the simulator's recorders and checkers, each binary's sink | every layer's events | plug point | actor §3.6 |

@@ -43,6 +43,7 @@ pub use entity::EntityRegistry;
 pub use entity::EventHistory;
 pub use entity::HookCtx;
 pub use entity::NoEvent;
+pub use entity::StayAwake;
 pub use entity::accepted_manifests;
 pub use entity_ref::Entities;
 pub use entity_ref::EntityExt;

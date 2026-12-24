@@ -151,7 +151,7 @@ It keeps nothing else. The owner, the times, and the set-user-id, set-group-id, 
 - An uncaptured write MUST hold the entity resident (§4.2), with nothing asked of the entity type. The facet finds one by comparing the directory with the committed tree, as a capture does, and stages nothing. So a tree that was only read holds nothing, and neither does a change under an excluded name, which no capture would keep.
 - A directory that the facet cannot compare MUST hold the entity, and so MUST one that no capture would accept, over the bound for one. A directory that is lost MUST NOT: nothing is left in it to capture.
 - An entity type MAY declare with the facet that it gives up its uncaptured writes. They then hold nothing, and hibernation drops them. This is for a type whose captures already took all that it promised to keep.
-- The comparison sees what was written before it. An entity type that has something write the directory outside its handlers, and does not give up uncaptured writes, MUST refuse hibernation by the veto (entity §3.1) while that runs.
+- The comparison sees what was written before it. An entity type that has something write the directory outside its handlers, and does not give up uncaptured writes, MUST hold a stay-awake guard or refuse by the veto (entity §3.1) while that runs.
 - A forced step-down (entity §8) drops uncaptured writes whatever the type declares.
 - An entity type's exclusions are fixed: a capture reads a name excluded after its files were captured as their deletion.
 - The contribution is every durable path with all that is kept of it. A file's content travels as blobs. The root set is those and every blob a replayed or captured record names (**F3**).

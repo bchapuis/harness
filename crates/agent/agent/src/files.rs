@@ -42,7 +42,7 @@ use cap_std::fs::Metadata;
 use cap_std::fs::OpenOptions;
 use cap_std::fs::OpenOptionsExt;
 use entity::facet::Caches;
-use entity::facet::Exclusions;
+use entity::facet::WorkspacePolicy;
 use futures::lock::Mutex;
 use futures::lock::OwnedMutexGuard;
 use rustix::fs::OFlags;
@@ -53,8 +53,8 @@ use rustix::fs::OFlags;
 /// not hold it (§5.2).
 pub struct CallFiles;
 
-impl Exclusions for CallFiles {
-    const NAMES: &'static [&'static str] = Caches::NAMES;
+impl WorkspacePolicy for CallFiles {
+    const EXCLUDED: &'static [&'static str] = Caches::EXCLUDED;
     const HOLDS_UNCAPTURED: bool = false;
 }
 

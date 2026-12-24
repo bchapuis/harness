@@ -34,8 +34,8 @@ use entity::HookCtx;
 use entity::facet::Alarm;
 use entity::facet::AlarmDue;
 use entity::facet::BlobId;
-use entity::facet::Exclusions;
 use entity::facet::Workspace;
+use entity::facet::WorkspacePolicy;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -56,8 +56,8 @@ pub const MAX_WORKSPACE_FILE_BYTES: usize = 1024 * 1024;
 /// is kept, since a home holds commits nobody has pushed (machine §2).
 pub struct WorkspaceCaches;
 
-impl Exclusions for WorkspaceCaches {
-    const NAMES: &'static [&'static str] = &[
+impl WorkspacePolicy for WorkspaceCaches {
+    const EXCLUDED: &'static [&'static str] = &[
         "node_modules",
         "target",
         ".venv",

@@ -23,17 +23,17 @@ use entity::EntityExt;
 use entity::EntityHandler;
 use entity::NoEvent;
 use entity::facet::Caches;
-use entity::facet::Exclusions;
 use entity::facet::Workspace;
 use entity::facet::WorkspaceError;
+use entity::facet::WorkspacePolicy;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// An entity whose workspace captures skip `X`'s names.
-struct Studio<X = Caches>(PhantomData<fn() -> X>);
+/// An entity whose workspace captures skip `P`'s names.
+struct Studio<P = Caches>(PhantomData<fn() -> P>);
 
-impl<X> Default for Studio<X> {
-    fn default() -> Studio<X> {
+impl<P> Default for Studio<P> {
+    fn default() -> Studio<P> {
         Studio(PhantomData)
     }
 }
@@ -42,15 +42,15 @@ impl<X> Default for Studio<X> {
 /// directory.
 struct Scratch;
 
-impl Exclusions for Scratch {
-    const NAMES: &'static [&'static str] = &["scratch"];
+impl WorkspacePolicy for Scratch {
+    const EXCLUDED: &'static [&'static str] = &["scratch"];
 }
 
-impl<X: Exclusions> Entity for Studio<X> {
+impl<P: WorkspacePolicy> Entity for Studio<P> {
     type System = SimSystem;
     type State = ();
     type Event = NoEvent;
-    type Facets = (Workspace<X>,);
+    type Facets = (Workspace<P>,);
     const ENTITY_TYPE: &'static str = "test.WorkspaceStudio";
 
     fn apply(_state: &mut (), event: &NoEvent) {
@@ -66,7 +66,7 @@ impl Message for Write {
     type Reply = Result<usize, WorkspaceError>;
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceWrite");
 }
-impl<X: Exclusions> EntityHandler<Write> for Studio<X> {
+impl<P: WorkspacePolicy> EntityHandler<Write> for Studio<P> {
     async fn handle(
         &mut self,
         Write(path, content): Write,
@@ -92,7 +92,7 @@ impl Message for Get {
     type Reply = Option<Vec<u8>>;
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceGet");
 }
-impl<X: Exclusions> EntityHandler<Get> for Studio<X> {
+impl<P: WorkspacePolicy> EntityHandler<Get> for Studio<P> {
     async fn handle(&mut self, msg: Get, ctx: &mut EntityCtx<Self>) -> Option<Vec<u8>> {
         let dir = ctx.workspace().dir_path().expect("dir");
         std::fs::read(dir.join(msg.0)).ok()
@@ -112,8 +112,8 @@ fn scenario(
     scenario_skipping::<Caches>(seed, snapshot_every, writes, after);
 }
 
-/// [`scenario`], for a studio whose captures skip `X`'s names.
-fn scenario_skipping<X: Exclusions>(
+/// [`scenario`], for a studio whose captures skip `P`'s names.
+fn scenario_skipping<P: WorkspacePolicy>(
     seed: u64,
     snapshot_every: u64,
     writes: &'static [(&'static str, Bytes, usize)],
@@ -134,7 +134,7 @@ fn scenario_skipping<X: Exclusions>(
     let studios = system
         .entity_node()
         .facets_dir(dir.path())
-        .entities::<Studio<X>>(EntityConfig {
+        .entities::<Studio<P>>(EntityConfig {
             idle_after: Duration::from_millis(10),
             snapshot_every,
             ..EntityConfig::default()
@@ -240,7 +240,7 @@ impl Message for Clear {
     type Reply = Result<(), WorkspaceError>;
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceClear");
 }
-impl<X: Exclusions> EntityHandler<Clear> for Studio<X> {
+impl<P: WorkspacePolicy> EntityHandler<Clear> for Studio<P> {
     async fn handle(&mut self, _: Clear, ctx: &mut EntityCtx<Self>) -> Result<(), WorkspaceError> {
         let cleared = ctx.workspace().clear();
         drop(ctx.compact());
@@ -309,8 +309,8 @@ fn a_clear_empties_the_directory_and_a_requested_compaction_snapshots_at_once() 
 /// A studio that gives up what its captures did not take.
 struct Careless;
 
-impl Exclusions for Careless {
-    const NAMES: &'static [&'static str] = Caches::NAMES;
+impl WorkspacePolicy for Careless {
+    const EXCLUDED: &'static [&'static str] = Caches::EXCLUDED;
     const HOLDS_UNCAPTURED: bool = false;
 }
 
@@ -321,7 +321,7 @@ impl Message for Scribble {
     type Reply = ();
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceScribble");
 }
-impl<X: Exclusions> EntityHandler<Scribble> for Studio<X> {
+impl<P: WorkspacePolicy> EntityHandler<Scribble> for Studio<P> {
     async fn handle(&mut self, Scribble(path, bytes): Scribble, ctx: &mut EntityCtx<Self>) {
         let disk = ctx.workspace().dir_path().expect("dir").join(path);
         std::fs::create_dir_all(disk.parent().expect("parent")).expect("mkdir");
@@ -336,7 +336,7 @@ impl Message for Capture {
     type Reply = bool;
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceCapture");
 }
-impl<X: Exclusions> EntityHandler<Capture> for Studio<X> {
+impl<P: WorkspacePolicy> EntityHandler<Capture> for Studio<P> {
     async fn handle(&mut self, _: Capture, ctx: &mut EntityCtx<Self>) -> bool {
         ctx.workspace().capture().is_ok()
     }
@@ -350,22 +350,22 @@ impl Message for Where {
     type Reply = std::path::PathBuf;
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceWhere");
 }
-impl<X: Exclusions> EntityHandler<Where> for Studio<X> {
+impl<P: WorkspacePolicy> EntityHandler<Where> for Studio<P> {
     async fn handle(&mut self, _: Where, ctx: &mut EntityCtx<Self>) -> std::path::PathBuf {
         ctx.workspace().dir_path().expect("dir")
     }
 }
 
-/// One studio of `X` on a node of its own, with an idle window of 10 ms.
-struct Idler<X: Exclusions> {
+/// One studio of `P` on a node of its own, with an idle window of 10 ms.
+struct Idler<P: WorkspacePolicy> {
     _scratch: tempfile::TempDir,
     sim: Simulation,
     recorder: Recorder,
-    studios: entity::Entities<Studio<X>>,
+    studios: entity::Entities<Studio<P>>,
 }
 
-impl<X: Exclusions> Idler<X> {
-    fn new(seed: u64) -> Idler<X> {
+impl<P: WorkspacePolicy> Idler<P> {
+    fn new(seed: u64) -> Idler<P> {
         let scratch = tempfile::tempdir().expect("tempdir");
         let sim = Simulation::new(seed);
         let recorder = Recorder::new();
@@ -393,7 +393,7 @@ impl<X: Exclusions> Idler<X> {
 
     fn ask<M: Message + Clone>(&self, msg: M) -> M::Reply
     where
-        Studio<X>: EntityHandler<M>,
+        Studio<P>: EntityHandler<M>,
     {
         let studio = self.studios.entity("studio/0");
         self.sim

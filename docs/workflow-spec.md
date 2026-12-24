@@ -102,24 +102,23 @@ The consumer:
 
 ### 3.2 `WorkflowEngine`: what the consumer forwards
 
-A boundary inside one workflow entity: six operations the consumer's hooks and handlers invoke.
+A boundary inside one workflow entity: five operations the consumer's hooks and handlers invoke.
 
 | Operation | Invoked from | Does |
 |---|---|---|
-| Activate | the `started` hook (entity §3.1) | fixes the activation's orphan set, queues its first tick, and has every later commit queue one (§4.2) |
-| Quiescence | the hibernation check (entity §8) | answers whether the activation is quiescent (§6) |
+| Activate | the `started` hook (entity §3.1) | fixes the activation's orphan set, queues its first tick, has every later commit queue one (§4.2), and holds the entity resident until the activation is quiescent (§6) |
 | Advance | the `workflow.Tick` handler, after the pre-tick gate | runs one tick (§4.2); persists nothing |
 | Accept an outcome | the `workflow.Settled` handler | discards a straggler or a foreign outcome, or runs the consumer's settle (§5) |
 | Awaits interruption | the pre-tick gate | answers whether a key is an orphan that this activation interrupts and has not yet settled (§5) |
 | Wake | a handler of the consumer's own that has a reason to try again what is at rest | clears the backoff of every key at rest and queues a tick (§4.3) |
 
-Quiescence and Awaits interruption answer from the engine's own state, the second for the key it takes. Each other operation reads committed state or the entity's address from the context of the hook or handler that invokes it, and Accept an outcome also takes the command.
+Awaits interruption answers from the engine's own state, for the key it takes. Each other operation reads committed state or the entity's address from the context of the hook or handler that invokes it, and Accept an outcome also takes the command.
 
 The consumer:
 
-- MUST invoke Activate, Quiescence, Advance, and Accept an outcome from the place the table names, subject to its pre-tick gate. It MAY invoke Awaits interruption and Wake; work that a commit adds needs no Wake.
+- MUST invoke Activate, Advance, and Accept an outcome from the place the table names, subject to its pre-tick gate. It MAY invoke Awaits interruption and Wake; work that a commit adds needs no Wake.
 - MUST NOT commit in its `workflow.Tick` handler on every tick: each commit brings the next.
-- MUST answer its hibernation check with Quiescence conjoined with any condition of its own: it MAY narrow the answer and MUST NOT widen it (§6).
+- MAY refuse hibernation for a condition of its own, by the veto or a stay-awake guard (entity §3.1). It answers for none of the engine's (§6).
 - MUST NOT admit `workflow.Tick` or `workflow.Settled` from the network (entity §5.2).
 
 A consumer whose launches depend on activation state no fold expresses MUST resolve that state in its pre-tick gate, never inside a launch. While the gate journals records, the handler MUST persist them without invoking Advance; the tick their commit brings re-enters the gate. While the gate waits on an open in flight, the handler MUST NOT invoke Advance; the open's completion re-enters the cycle. A key that awaits its interruption launches nothing, so the gate need not wait on a resource for it.
@@ -158,13 +157,13 @@ The engine MUST resolve every member of the orphan set exactly once, by its decl
 
 ## 6. Quiescence and hibernation
 
-The engine's Quiescence operation (§3.2) MUST answer yes only when the activation is quiescent. It answers from its ticks: yes once a tick has found the activation quiescent and nothing has committed and no key has been woken since, and no otherwise. A commit withdraws the answer until its tick has run, because it can add work that no tick has seen. At every deactivation the engine abandons its in-flight launches; a later activation discards their outcomes as foreign (§5).
+The engine MUST hold a stay-awake guard (entity §8) from Activate on, and MUST drop it only when a tick finds the activation quiescent. It MUST take one again at each commit and when a key is woken or comes to rest, and keep it until a tick has run and found the activation quiescent, because a commit can add work that no tick has seen. At every deactivation the engine abandons its in-flight launches; a later activation discards their outcomes as foreign (§5).
 
 ## 7. Activation-scoped resources
 
 A consumer holding an activation-scoped resource:
 
-- MUST veto hibernation while the resource is opening (§6);
+- MUST hold a stay-awake guard while the resource is opening (entity §8);
 - MUST settle, not relaunch, the effects that needed a resource whose open failed, with the failure's reason, in the same pass that closes the failed resource;
 - MUST release the resource on every deactivation path, from its deactivation hook (entity §3.1), and one whose open completes after its activation ended as soon as it has opened.
 

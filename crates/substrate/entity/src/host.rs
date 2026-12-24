@@ -40,6 +40,7 @@ use crate::entity::EntityCtx;
 use crate::entity::EntityHandler;
 use crate::entity::EntityId;
 use crate::entity::EntityRegistry;
+use crate::entity::StayAwake;
 use crate::error::EntityError;
 use crate::event::EntityEvent;
 use crate::facet::seam::CompositeSnapshot;
@@ -233,6 +234,9 @@ impl Message for ConfirmHead {
     const MANIFEST: Manifest = Manifest::new("entity.ConfirmHead");
 }
 
+/// What [`HookCtx::on_commit`](crate::HookCtx::on_commit) registers.
+type OnCommit = Box<dyn Fn(StayAwake) + Send>;
+
 /// What an activation is to its handlers, shared by the [`Host`] and every
 /// [`EntityCtx`].
 pub(crate) struct Activation<G: Entity> {
@@ -244,7 +248,9 @@ pub(crate) struct Activation<G: Entity> {
     /// Watches the entity requested, installed as the decision or hook ends.
     pub(crate) watches: std::sync::Mutex<Vec<(ActorId, Deliver<G, Terminated>)>>,
     /// What to run after each commit (§3.1).
-    pub(crate) on_commit: std::sync::Mutex<Vec<Box<dyn Fn() + Send>>>,
+    pub(crate) on_commit: std::sync::Mutex<Vec<OnCommit>>,
+    /// Shared with every [`StayAwake`] held, which hibernation waits for (§8).
+    pub(crate) awake: Arc<()>,
     /// The compactions a decision requested (entity-storage §8), each answered
     /// after it: dropping one answers that nothing was compacted.
     pub(crate) compactions: std::sync::Mutex<Vec<oneshot::Sender<bool>>>,
@@ -257,9 +263,17 @@ pub(crate) struct Activation<G: Entity> {
 }
 
 impl<G: Entity> Activation<G> {
+    pub(crate) fn stay_awake(&self) -> StayAwake {
+        StayAwake(Arc::clone(&self.awake))
+    }
+
+    fn held_awake(&self) -> bool {
+        Arc::strong_count(&self.awake) > 1
+    }
+
     fn committed_batch(&self) {
         for call in &*self.on_commit.lock().expect("commit callbacks lock") {
-            call();
+            call(self.stay_awake());
         }
     }
 }
@@ -1256,7 +1270,7 @@ impl<G: Entity> Handler<ConfirmHead> for Host<G> {
 
 impl<G: Entity> Handler<CheckIdle> for Host<G> {
     async fn handle(&mut self, _msg: CheckIdle, ctx: &Ctx<Host<G>>) {
-        // A deposed activation (§8) ends here whatever the veto says. No
+        // A deposed activation (§8) ends here whatever holds it resident. No
         // message reaches it again, its own included, since the activator
         // routes by leadership: an effect it waits on would hold it, and what
         // its entity holds outside the journal, for as long as the node lives.
@@ -1273,6 +1287,7 @@ impl<G: Entity> Handler<CheckIdle> for Host<G> {
         };
         let idle_for = now.duration_since(self.core.last_active);
         if idle_for >= self.core.idle_window
+            && !self.core.activation.held_awake()
             && self.entity.can_hibernate(&self.core.state)
             && alarm_covered
             // Last, since it can read a whole workspace (entity-facets §4.2).

@@ -19,6 +19,7 @@ use actor::Message;
 use entity::EntityCtx;
 use entity::EntityHandler;
 use entity::HookCtx;
+use entity::StayAwake;
 use futures::FutureExt;
 
 use crate::EffectCtx;
@@ -57,16 +58,16 @@ struct Scope<K> {
     /// The orphans to interrupt (§5). The first tick claims them all, and each
     /// stays here until it settles or leaves the desired set, as its claim does.
     interrupts: BTreeSet<K>,
-    /// The last tick's conclusion, because `can_hibernate` has no clock.
+    /// The last tick's conclusion, so that only a change of it is announced.
     quiescent: bool,
-    /// A tick is queued behind a commit that can have added work, or behind a
-    /// change to the backoff, so the last conclusion is stale until that tick
-    /// runs (§6).
-    tick_owed: bool,
+    /// Held until a tick concludes quiescence, and again from a commit that can
+    /// have added work, or a change to the backoff, until the tick behind it
+    /// (§6).
+    awake: Option<StayAwake>,
 }
 
 impl<K: Ord + Clone> Scope<K> {
-    fn new(interrupts: BTreeSet<K>) -> Self {
+    fn new(interrupts: BTreeSet<K>, awake: Option<StayAwake>) -> Self {
         // A number never used before in this process. An outcome never leaves
         // its process (§3.2), so that is as far as it has to be unique, and it
         // is only ever compared for equality.
@@ -77,13 +78,13 @@ impl<K: Ord + Clone> Scope<K> {
             backoff: BTreeMap::new(),
             interrupts,
             quiescent: false,
-            tick_owed: false,
+            awake,
         }
     }
 }
 
 /// The reconciliation engine a workflow entity holds (workflow §3.2). Internally
-/// synchronized, so handlers and `can_hibernate` reach it through `&self`. An
+/// synchronized, so handlers reach it through `&self`. An
 /// operation that also needs the workflow takes that alone, and finds its engine
 /// by [`Workflow::engine`].
 pub struct WorkflowEngine<D: Workflow> {
@@ -94,7 +95,7 @@ pub struct WorkflowEngine<D: Workflow> {
 impl<D: Workflow> Default for WorkflowEngine<D> {
     fn default() -> Self {
         WorkflowEngine {
-            scope: Arc::new(Mutex::new(Scope::new(BTreeSet::new()))),
+            scope: Arc::new(Mutex::new(Scope::new(BTreeSet::new(), None))),
         }
     }
 }
@@ -105,8 +106,9 @@ impl<D: Workflow> WorkflowEngine<D> {
     }
 
     /// Start empty but for the orphans, and queue the first tick, which is all
-    /// of resume (§5). Work that a later record creates is no orphan: the
-    /// commit of that record queues a tick of its own (§4.2).
+    /// of resume (§5). From here the engine holds the entity resident whenever
+    /// it is not quiescent (§6). Work that a later record creates is no orphan:
+    /// the commit of that record queues a tick of its own (§4.2).
     pub fn started(workflow: &D, ctx: &HookCtx<D>) {
         let engine = workflow.engine();
         let interrupts = workflow
@@ -115,25 +117,17 @@ impl<D: Workflow> WorkflowEngine<D> {
             .filter(|p| p.on_orphan == OnOrphan::Interrupt)
             .map(|p| p.key)
             .collect();
-        *engine.lock() = Scope::new(interrupts);
+        *engine.lock() = Scope::new(interrupts, Some(ctx.stay_awake()));
         tell(ctx, Tick);
         let scope = Arc::clone(&engine.scope);
         let (this, system) = (ctx.this(), ctx.system().clone());
-        ctx.on_commit(move || {
-            lock(&scope).tick_owed = true;
+        ctx.on_commit(move |awake| {
+            lock(&scope).awake = Some(awake);
             let this = this.clone();
             system.launch(Box::pin(async move {
                 let _ = this.tell(Tick).await;
             }));
         });
-    }
-
-    /// Whether the activation may hibernate (§6): the last tick concluded
-    /// quiescence, and nothing has committed or been woken since. A consumer may
-    /// conjoin its own condition, never widen it.
-    pub fn quiescent(&self) -> bool {
-        let scope = self.lock();
-        scope.quiescent && !scope.tick_owed
     }
 
     /// Whether `key` is an orphan that this activation interrupts and has not yet
@@ -148,7 +142,7 @@ impl<D: Workflow> WorkflowEngine<D> {
     pub fn wake(&self, ctx: &EntityCtx<D>) {
         let mut scope = self.lock();
         scope.backoff.retain(|_, (_, until)| until.is_some());
-        scope.tick_owed = true;
+        scope.awake = Some(ctx.stay_awake());
         drop(scope);
         tell(ctx, Tick);
     }
@@ -191,7 +185,7 @@ impl<D: Workflow> WorkflowEngine<D> {
         scope.quiescent = quiescent;
         // A tick runs after the handlers before it, so this conclusion covers
         // all they committed.
-        scope.tick_owed = false;
+        scope.awake = (!quiescent).then(|| ctx.stay_awake());
         let activation = scope.activation;
         drop(guard);
 
@@ -304,7 +298,7 @@ impl<D: Workflow> WorkflowEngine<D> {
             }
             // A key that just came to rest needs a tick to conclude quiescence.
             None => {
-                scope.tick_owed = true;
+                scope.awake = Some(ctx.stay_awake());
                 tell(ctx, Tick);
             }
         }

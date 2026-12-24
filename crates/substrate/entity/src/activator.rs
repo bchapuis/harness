@@ -26,6 +26,7 @@ use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
 use actor::Terminated;
+use actor::host::ActorHost;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -377,6 +378,7 @@ impl<G: Entity> Activator<G> {
                 facets: Arc::new(FacetCell::new()),
                 watches: std::sync::Mutex::new(Vec::new()),
                 on_commit: std::sync::Mutex::new(Vec::new()),
+                awake: Arc::new(()),
                 compactions: std::sync::Mutex::new(Vec::new()),
                 committed: Arc::clone(&cell),
                 ended: Arc::clone(&ends),

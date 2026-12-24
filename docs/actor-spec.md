@@ -127,11 +127,10 @@ Handlers and `started` receive a handler context:
 
 ### 3.3 The actor system
 
-Application code and every layer above call an actor system; a deployment or a simulator supplies it. A plug point.
+Application code and every layer above call an actor system; a deployment or a simulator supplies it. A plug point, in two traits: `ActorSystem` is what those callers use, and `ActorHost` is what references, handler contexts, and the receptionist stand on.
 
 ```rust
-pub trait ActorSystem: Clone + Send + Sync + 'static {
-    // Called by a layer above
+pub trait ActorSystem: ActorHost {
     fn spawn<A: Actor<System = Self>>(&self, actor: A) -> ActorRef<A>;
     fn spawn_with<A: Actor<System = Self>, F: FnMut() -> A + Send + 'static>(&self, factory: F) -> ActorRef<A>;
     fn resolve<A: Actor<System = Self>>(&self, id: ActorId) -> ActorRef<A>;
@@ -144,13 +143,14 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
     fn launch(&self, task: BoxFuture<'static, ()>);
     fn emit(&self, event: Event);
     fn next_random(&self) -> u64;
+    fn codec(&self) -> Codec;
+}
 
-    // Called by references, handler contexts, and the receptionist
+pub trait ActorHost: Clone + Send + Sync + 'static {
     fn spawn_factory<A: Actor<System = Self>>(&self, factory: ActorFactory<A>, parent: Option<ActorId>) -> ActorRef<A>;
     fn resolve_local<A: Actor<System = Self>>(&self, id: &ActorId) -> Option<Mailbox<A>>;
     fn is_local(&self, id: &ActorId) -> bool;
     fn in_rotation(&self, node: NodeId) -> bool;
-    fn codec(&self) -> Codec;
     async fn remote_ask(&self, recipient: &ActorId, manifest: Manifest, payload: Vec<u8>, within: Duration) -> Result<Vec<u8>, CallError>;
     async fn remote_tell(&self, recipient: &ActorId, manifest: Manifest, payload: Vec<u8>) -> Result<(), CallError>;
     fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery);

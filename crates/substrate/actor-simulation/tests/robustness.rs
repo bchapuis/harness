@@ -12,6 +12,7 @@ use actor::CallError;
 use actor::Codec;
 use actor::Message;
 use actor::NodeId;
+use actor::host::ActorHost;
 use actor_cluster::CallId;
 use actor_cluster::Frame;
 use actor_simulation::SimNetwork;

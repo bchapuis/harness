@@ -24,17 +24,17 @@ use entity::EntityExt;
 use entity::EntityHandler;
 use entity::NoEvent;
 use entity::facet::Caches;
-use entity::facet::Exclusions;
 use entity::facet::Workspace;
 use entity::facet::WorkspaceCapture;
 use entity::facet::WorkspaceError;
+use entity::facet::WorkspacePolicy;
 use serde::Deserialize;
 use serde::Serialize;
 
-struct Studio<X>(PhantomData<fn() -> X>);
+struct Studio<P>(PhantomData<fn() -> P>);
 
-impl<X> Default for Studio<X> {
-    fn default() -> Studio<X> {
+impl<P> Default for Studio<P> {
+    fn default() -> Studio<P> {
         Studio(PhantomData)
     }
 }
@@ -42,16 +42,16 @@ impl<X> Default for Studio<X> {
 /// A studio that hibernates over what it never captured.
 struct Careless;
 
-impl Exclusions for Careless {
-    const NAMES: &'static [&'static str] = Caches::NAMES;
+impl WorkspacePolicy for Careless {
+    const EXCLUDED: &'static [&'static str] = Caches::EXCLUDED;
     const HOLDS_UNCAPTURED: bool = false;
 }
 
-impl<X: Exclusions> Entity for Studio<X> {
+impl<P: WorkspacePolicy> Entity for Studio<P> {
     type System = SimSystem;
     type State = ();
     type Event = NoEvent;
-    type Facets = (Workspace<X>,);
+    type Facets = (Workspace<P>,);
     const ENTITY_TYPE: &'static str = "test.WorkspaceFidelity";
 
     fn apply(_state: &mut (), event: &NoEvent) {
@@ -99,7 +99,7 @@ impl Message for Run {
     type Reply = Option<(usize, usize)>;
     const MANIFEST: Manifest = Manifest::new("test.FidelityRun");
 }
-impl<X: Exclusions> EntityHandler<Run> for Studio<X> {
+impl<P: WorkspacePolicy> EntityHandler<Run> for Studio<P> {
     async fn handle(
         &mut self,
         Run(steps): Run,
@@ -149,7 +149,7 @@ impl Message for List {
     type Reply = Result<Vec<String>, WorkspaceError>;
     const MANIFEST: Manifest = Manifest::new("test.FidelityList");
 }
-impl<X: Exclusions> EntityHandler<List> for Studio<X> {
+impl<P: WorkspacePolicy> EntityHandler<List> for Studio<P> {
     async fn handle(
         &mut self,
         _: List,
@@ -195,8 +195,8 @@ fn restores(batches: &[Vec<Step>], want: &[&str]) {
     restores_as::<Caches>(batches, want);
 }
 
-/// [`restores`], for a studio of `X`.
-fn restores_as<X: Exclusions>(batches: &[Vec<Step>], want: &[&str]) {
+/// [`restores`], for a studio of `P`.
+fn restores_as<P: WorkspacePolicy>(batches: &[Vec<Step>], want: &[&str]) {
     for snapshot_every in [4096, 1] {
         let scratch = tempfile::tempdir().expect("tempdir");
         let sim = Simulation::new(23);
@@ -209,7 +209,7 @@ fn restores_as<X: Exclusions>(batches: &[Vec<Step>], want: &[&str]) {
         let studios = system
             .entity_node()
             .facets_dir(scratch.path())
-            .entities::<Studio<X>>(EntityConfig {
+            .entities::<Studio<P>>(EntityConfig {
                 idle_after: Duration::from_millis(10),
                 snapshot_every,
                 ..EntityConfig::default()

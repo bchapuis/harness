@@ -393,9 +393,6 @@ pub struct Agent<S: EntitySystem> {
     sandboxes: Option<Arc<dyn SandboxProvider>>,
     engine: WorkflowEngine<Agent<S>>,
     act: Arc<Mutex<Activation<S>>>,
-    /// Shared with each reclamation in flight, which hibernation waits for: an
-    /// activation that has ended may drop no blob (entity-storage §9).
-    reclaiming: Arc<()>,
 }
 
 fn record<S: EntitySystem>(ctx: &EntityCtx<Agent<S>>, body: RecordBody) -> Record {
@@ -426,7 +423,6 @@ impl<S: EntitySystem> Agent<S> {
                 reset_owed: false,
                 subscribers: Subscribers::default(),
             })),
-            reclaiming: Arc::new(()),
         }
     }
 
@@ -626,9 +622,10 @@ impl<S: EntitySystem> Agent<S> {
         let compacted = ctx.compact();
         if last {
             let blobs = ctx.blobs();
-            let reclaiming = Arc::clone(&self.reclaiming);
+            // An activation that has ended may drop no blob (entity-storage §9).
+            let awake = ctx.stay_awake();
             ctx.system().launch(Box::pin(async move {
-                let _reclaiming = reclaiming;
+                let _awake = awake;
                 if compacted.await {
                     blobs.destroy().await;
                 }
@@ -841,7 +838,9 @@ impl<S: EntitySystem> Agent<S> {
         let act = Arc::clone(&self.act);
         let agent = Self::id(ctx);
         let open_timeout = self.shared.config.open_timeout;
+        let awake = ctx.stay_awake();
         ctx.system().launch(Box::pin(async move {
+            let _awake = awake;
             // A provider that panics or never answers would leave the binding
             // opening, and every call that needs it waiting, for as long as the
             // activation lives.
@@ -1168,15 +1167,11 @@ impl<S: EntitySystem> Entity for Agent<S> {
         }
     }
 
-    /// The engine answers for every effect. Three things it cannot see also
-    /// keep an agent awake: a queued turn, which no effect represents
-    /// (§4.4), a sandbox open in flight (§3.3), and a deleted agent's
-    /// reclamation (§4.5).
+    /// A queued turn, which no effect represents (§4.4). The engine, a sandbox
+    /// open in flight (§3.3), and a deleted agent's reclamation (§4.5) hold the
+    /// agent awake by themselves.
     fn can_hibernate(&self, state: &AgentState) -> bool {
         state.queue.is_empty()
-            && self.engine.quiescent()
-            && !self.lock().sandbox.is_opening()
-            && Arc::strong_count(&self.reclaiming) == 1
     }
 }
 

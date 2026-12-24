@@ -221,7 +221,7 @@ impl<S: EntitySystem> Entity for Fanout<S> {
 
     fn register(r: &mut EntityRegistry<Self>) {
         r.accept::<Request>();
-        r.accept::<RequestAndCheck>();
+        r.accept::<RequestLate>();
         r.accept::<Retract>();
         r.accept::<Wake>();
         r.accept::<Status>();
@@ -231,10 +231,6 @@ impl<S: EntitySystem> Entity for Fanout<S> {
     async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
         WorkflowEngine::started(self, ctx);
         Ok(())
-    }
-
-    fn can_hibernate(&self, _state: &FanoutState) -> bool {
-        self.engine.quiescent()
     }
 }
 
@@ -352,22 +348,26 @@ impl<S: EntitySystem> EntityHandler<Request> for Fanout<S> {
     }
 }
 
-/// Journal tasks as [`Request`] does, and answer what the hibernation check
-/// is told from then until the tick runs (§6).
+/// Journal tasks as [`Request`] does, but only after `wait`. Past the idle
+/// window, an idle check is then in the mailbox ahead of the tick that the
+/// commit brings (§6).
 #[derive(Clone, Serialize, Deserialize)]
-pub struct RequestAndCheck(pub Vec<Task>);
-
-impl Message for RequestAndCheck {
-    type Reply = bool;
-    const MANIFEST: Manifest = Manifest::new("test.FanoutRequestAndCheck");
+pub struct RequestLate {
+    pub tasks: Vec<Task>,
+    pub wait: Duration,
 }
 
-impl<S: EntitySystem> EntityHandler<RequestAndCheck> for Fanout<S> {
-    async fn handle(&mut self, msg: RequestAndCheck, ctx: &mut EntityCtx<Self>) -> bool {
-        let (tasks, silent) = (msg.0, Vec::new());
-        let record = FanoutRecord::Requested { tasks, silent };
-        ctx.persist([record]).await;
-        self.can_hibernate(ctx.state())
+impl Message for RequestLate {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("test.FanoutRequestLate");
+}
+
+impl<S: EntitySystem> EntityHandler<RequestLate> for Fanout<S> {
+    async fn handle(&mut self, msg: RequestLate, ctx: &mut EntityCtx<Self>) {
+        ctx.system().sleep(msg.wait).await;
+        let (tasks, silent) = (msg.tasks, Vec::new());
+        ctx.persist([FanoutRecord::Requested { tasks, silent }])
+            .await;
     }
 }
 

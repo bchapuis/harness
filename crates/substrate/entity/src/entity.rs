@@ -109,9 +109,10 @@ pub trait Entity: Sized + Send + 'static {
         async {}
     }
 
-    /// The hibernation veto, consulted only on idle eviction (§8). It need not
-    /// answer for files in the workspace that no capture committed: those hold
-    /// the entity by themselves (entity-facets §5.1).
+    /// The hibernation veto, consulted only on idle eviction (§8), for what the
+    /// state says. Work in flight holds a [`StayAwake`] instead, and files in the
+    /// workspace that no capture committed hold the entity by themselves
+    /// (entity-facets §5.1).
     fn can_hibernate(&self, _state: &Self::State) -> bool {
         true
     }
@@ -159,10 +160,16 @@ pub struct EventHistory<E> {
     pub events: Vec<(Seq, E)>,
 }
 
+/// Holds its entity resident until dropped (§8), so that work outside a handler
+/// is not cut off by hibernation. A task launched for the work can own it. It
+/// holds off neither a forced step-down nor a fault.
+#[must_use = "dropping it lets the entity hibernate"]
+pub struct StayAwake(#[allow(dead_code)] pub(crate) Arc<()>);
+
 /// What a lifecycle hook receives (§3.1): the entity id, the system, a
-/// self-reference, the state, the blob area, death watch, and a callback on
-/// commit. It has no persist and no facet accessor, so a hook cannot stage a
-/// write that no command would commit.
+/// self-reference, the state, the blob area, death watch, a callback on commit,
+/// and a guard against hibernation. It has no persist and no facet accessor, so
+/// a hook cannot stage a write that no command would commit.
 pub struct HookCtx<G: Entity> {
     activation: Arc<Activation<G>>,
     system: G::System,
@@ -200,13 +207,19 @@ impl<G: Entity> HookCtx<G> {
     /// Run `call` after each batch this activation commits, whichever handler
     /// persisted it, before that handler goes on or its reply is released (§3.1).
     /// It runs on the host, so it MUST NOT block: tell the entity, through
-    /// [`this`](Self::this), what needs a handler.
-    pub fn on_commit(&self, call: impl Fn() + Send + 'static) {
+    /// [`this`](Self::this), what needs a handler. Keeping the guard holds the
+    /// entity resident until that is done.
+    pub fn on_commit(&self, call: impl Fn(StayAwake) + Send + 'static) {
         self.activation
             .on_commit
             .lock()
             .expect("commit callbacks lock")
             .push(Box::new(call));
+    }
+
+    /// Keep the entity from hibernating while the guard is held.
+    pub fn stay_awake(&self) -> StayAwake {
+        self.activation.stay_awake()
     }
 
     /// The entity's content-addressed blob area, on its shard's replicas.

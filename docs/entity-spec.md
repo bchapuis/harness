@@ -113,6 +113,7 @@ Every method of `Entity` but `apply` has a default that does nothing, persists n
 | blobs | hooks and handlers | nothing | the blob area (entity-storage §9) |
 | watch | hooks and handlers | an actor id | nothing (§4) |
 | on commit | hooks and handlers | a callback | nothing; the host runs the callback after each batch the activation commits, before the handler goes on or its reply is released (§6) |
+| stay awake | hooks and handlers | nothing | a guard (`StayAwake`) that holds the entity resident until it is dropped (§8) |
 | facets | handlers | nothing | the accessor of each facet the type declares (entity-facets §3.2) |
 | persist | handlers | events in order, possibly none | nothing, once the decision's batch has committed (§6) |
 | compact | handlers | nothing | whether a snapshot at the head is durable |
@@ -131,10 +132,10 @@ The runtime's side:
 
 - `started`, the activation hook, runs once, on the rebuilt state and before the first input, and aborts the activation on error.
 - `stopped`, the deactivation hook, runs once on every deactivation path (§8). The state it reads can be behind the journal, and after a fault in the fold it can be incomplete.
-- `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
+- `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8). It answers for what the state says; work in flight holds a guard instead.
 - What a context does not offer is refused at build time, and so are a watch by a type that does not handle `Terminated` and the alarm facet on a type that does not handle `AlarmDue`.
 - No context lets a behavior change state other than by a persist.
-- A commit callback lasts as long as the activation. It is given nothing, and MUST NOT block.
+- A commit callback lasts as long as the activation. It is given a stay-awake guard, so that the entity stays resident for what the commit owes, and MUST NOT block.
 - A **compaction request** has the host snapshot at the head once the decision's batch commits, or at once when the batch is empty, whatever the snapshot trigger says (entity-storage §8). The answer comes after the decision has ended, so a handler MUST NOT await it in the decision that asked. A request whose batch fails to commit is answered that no snapshot is durable. The host saves that snapshot even when one at the head exists, so a replica that missed the first receives it.
 
 ### 3.2 References
@@ -314,11 +315,12 @@ A follower read is an event read (§7.1) that asks for one of two weaker levels:
 ## 8. Lifecycle
 
 - **Activation:** the first message reaching the shard leader's activator starts rehydration (entity-storage §8), then the activation hook (**E8**).
-- **Hibernation:** once the activation's idle window has passed since its last input, unless the hibernation veto refuses, or a pending alarm (entity-facets §5.4) or an uncaptured write (entity-facets §4.2, §5.1) holds the entity resident, the host runs the deactivation hook, snapshots, discards its physical facets' local forms (entity-facets §4.2), and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (entity-storage §8).
+- **Hibernation:** once the activation's idle window has passed since its last input, unless the hibernation veto refuses, or a stay-awake guard, a pending alarm (entity-facets §5.4), or an uncaptured write (entity-facets §4.2, §5.1) holds the entity resident, the host runs the deactivation hook, snapshots, discards its physical facets' local forms (entity-facets §4.2), and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (entity-storage §8).
 - **The idle window:** a host MUST NOT evict and reload an entity on every touch when its touches arrive just slower than the window. A node gives an activation that begins within its name's previous window of that previous activation's end twice that window, up to the type's `idle_after_max`, and any other activation the type's `idle_after`. An activation that failed to begin has no end to count from. A node remembers ends for up to the type's `host_cache_capacity` names; a name it has forgotten, or one that moved from another node, starts again from `idle_after`. So an entity touched at a steady interval below twice `idle_after` reloads once, then stays resident, and one idle for longer than its window is dropped as the window says. To each activation's window the host MUST add a jitter drawn once from the entropy seam (actor §3.5), uniform below the type's `idle_jitter` of the window, so entities activated together, after a failover or a burst, do not all evict on one tick. The jitter only lengthens the window. The host checks for idleness at least once per `idle_after`, however long its window has grown.
+- **Stay-awake guard:** while any guard an activation gave out (§3.1) is held, by the behavior or by a task it launched, the host MUST NOT hibernate it. A guard asks nothing else of the entity type, and holds off neither a forced step-down nor a fault. Dropping the last one hibernates nothing by itself: the next idle check decides.
 - **Forced step-down** (§6): the host abandons the handler that runs, if one does, discards its physical facets' local forms (entity-facets §4.2), runs the deactivation hook, and stops without a snapshot.
 - **Fault:** a host that a fault stops after its activation (actor §8), such as a panic in a handler, the fold, the hibernation veto, or a hook, MUST end as a forced step-down does. The deactivation hook runs unless the activation already entered it, and a panic in one step of that end MUST NOT keep the activation from ending. The command the host was running answers a call error (actor §7) and is not re-issued (§3.2), whether or not a batch of it committed.
-- An activation is deposed once its node no longer leads the shard under the term the activation rebuilt its state in, or once a split or merge has begun to move its entity (entity-storage §7). At its next idle check the host MUST end a deposed activation by a forced step-down, whatever the hibernation veto says: the activator routes by leadership (§5.2), so no message would reach it again, and whatever its entity holds outside the journal would be held for as long as the node runs.
+- An activation is deposed once its node no longer leads the shard under the term the activation rebuilt its state in, or once a split or merge has begun to move its entity (entity-storage §7). At its next idle check the host MUST end a deposed activation by a forced step-down, whatever the hibernation veto says and whatever guard is held: the activator routes by leadership (§5.2), so no message would reach it again, and whatever its entity holds outside the journal would be held for as long as the node runs.
 - **Pairing:** every `Activated` MUST be matched by exactly one `Deactivated` or by its node's loss.
 
 ---

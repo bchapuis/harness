@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use crate::actor::Actor;
 use crate::actor_ref::ActorRef;
+use crate::host::ActorHost;
 use crate::host::WatchDelivery;
 use crate::id::ActorId;
 use crate::id::NodeId;
@@ -127,7 +128,7 @@ impl ReceptionistState {
 
     /// Sends subscribers a fresh listing of every key with an actor on `node`.
     /// A system calls it when its answer to
-    /// [`in_rotation`](ActorSystem::in_rotation) for `node` changes, which
+    /// [`in_rotation`](ActorHost::in_rotation) for `node` changes, which
     /// changes those listings (actor §3.7).
     pub fn rotation_changed(&self, node: NodeId) {
         for entry in self.keys().values_mut() {

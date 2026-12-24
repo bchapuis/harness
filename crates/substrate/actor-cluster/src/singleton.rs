@@ -28,6 +28,7 @@ use actor::Key;
 use actor::Message;
 use actor::Path;
 use actor::Spawner;
+use actor::host::ActorHost;
 use actor::host::WatchDelivery;
 use async_channel::Receiver;
 use async_channel::Sender;
