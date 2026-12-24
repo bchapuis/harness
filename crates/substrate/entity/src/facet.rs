@@ -1,4 +1,4 @@
-//! The facets an entity can declare (entity-facets §5): the five markers that go in
+//! The facets an entity can declare (entity-facets §5): the four markers that go in
 //! [`Entity::Facets`](crate::Entity::Facets), the [`FacetSet`] they form, and
 //! what their accessors on [`EntityCtx`](crate::EntityCtx) hand out, each
 //! facet's handle, errors, and bounds.
@@ -16,7 +16,6 @@ pub(crate) mod kv;
 pub(crate) mod seam;
 #[cfg(feature = "sql")]
 pub(crate) mod sql;
-pub(crate) mod steps;
 pub(crate) mod workspace;
 
 pub use crate::blob::BlobId;
@@ -48,11 +47,6 @@ pub use sql::SqlError;
 pub use sql::SqlHandle;
 #[cfg(feature = "sql")]
 pub use sql::SqlValue;
-pub use steps::LaunchGuard;
-pub use steps::StepDone;
-pub use steps::StepId;
-pub use steps::Steps;
-pub use steps::StepsHandle;
 pub use workspace::Caches;
 pub use workspace::MAX_TREE_BYTES;
 pub use workspace::Workspace;

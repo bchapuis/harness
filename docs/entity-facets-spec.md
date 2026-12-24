@@ -10,7 +10,7 @@ A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.
 
 **Layer:** Entity ([architecture](architecture.md) §1.2).
 
-A **facet** is a durable storage feature of one entity, built from records and blobs (entity-storage §5.1, §9), sharing the entity's journal, atomic commit (entity §6), and composite snapshot, and changing nothing below the journal seam (entity-storage §3.1). **Facet 0** is the event fold (entity §4); five more exist (§5).
+A **facet** is a durable storage feature of one entity, built from records and blobs (entity-storage §5.1, §9), sharing the entity's journal, atomic commit (entity §6), and composite snapshot, and changing nothing below the journal seam (entity-storage §3.1). **Facet 0** is the event fold (entity §4); four more exist (§5).
 
 ### 1.1 Non-goals
 
@@ -36,7 +36,6 @@ A **facet** is a durable storage feature of one entity, built from records and b
 - **Durable tree, exclusions:** the workspace directory's subdirectories, regular files, and symbolic links that have a valid UTF-8 path with no component among the facet's exclusions; the names an entity type declares with the facet, by default `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, and `build`.
 - **Uncaptured write:** a difference between the workspace's durable tree and its committed one, whoever made it and whether or not a capture of it failed.
 - **Deadline, alarm decision, alarm index:** the instant an entity's alarm is due; the first decision of the handler a due deadline starts (entity §4); the pending deadlines of one hosted type's entities in one shard, held by an entity of type `entity.AlarmIndex` (§6.2).
-- **Step, step id, memo, launch guard:** an external effect whose result returns to its entity as an `entity.StepDone` command (§6.2); the step's name; the committed results by step id; the steps the current activation has launched, never journaled.
 
 ---
 
@@ -222,23 +221,6 @@ At most one pending deadline per entity.
 - An entity with a pending deadline MUST stay resident until its shard's alarm index has acknowledged that deadline.
 - Registration with the alarm index MUST NOT delay a decision, and the folded deadline, not the index, decides when the alarm decision runs.
 
-### 5.5 Steps (logical)
-
-The memo of step results.
-
-| Operation | Takes | Yields |
-|---|---|---|
-| result | step id | the decoded result, none if not completed, or an error if it does not decode |
-| is done | step id | whether the step has completed |
-| record | step id, result | stages the result unless the step has completed |
-| complete | an `entity.StepDone` command | records its result |
-
-- A consumer MUST give a step the same id on every re-drive and replay.
-- A re-activation can re-launch a step whose result has not committed.
-- The first committed result MUST win: replay keeps the first of two records for one step.
-- The launch guard claims a step (true only the first time), tests a claim, tests for none, and forgets all.
-- An entity whose step results are already its events MUST NOT memoize them again; it uses only the launch guard.
-
 ---
 
 ## 6. Registries
@@ -252,7 +234,7 @@ The memo of step results.
 | 2 | workspace | §5.1 |
 | 3 | SQL | §5.3 |
 | 4 | alarm | §5.4 |
-| 5 | steps | §5.5 |
+| 5 | retired with the steps facet | none |
 | 6 | retired with the disk facet | none |
 
 A retired tag MUST NOT be assigned again: a journal written while its facet existed holds its records, which §4.1 refuses.
@@ -261,7 +243,6 @@ A retired tag MUST NOT be assigned again: a journal written while its facet exis
 
 | Name | Kind | Meaning |
 |---|---|---|
-| `entity.StepDone` | command | a step's result returning to its entity: the step id and the encoded result (§5.5) |
 | `entity.AlarmDue` | command | the entity's deadline is due (§5.4); never sent between nodes |
 | `entity.AlarmIndex` | entity type | the alarm index (§5.4): one entity per hosted type and shard, keyed by the type name, `/`, and the shard index in decimal |
 | `entity.SyncAlarm` | command | a target entity's deadline, or its absence, as of a head of the target's journal |

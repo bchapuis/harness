@@ -31,7 +31,7 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | | Deterministic simulation of the actor layer's plug points | `actor-simulation` | [actor](actor-spec.md) §10, [simulation-testing](simulation-testing.md) |
 | Entity | Entities: the model, gates, activation, and lifecycle | `entity` | [entity](entity-spec.md) |
 | | Entity storage: journal, fence, replication, shards, snapshots, blobs | `entity` | [entity-storage](entity-storage-spec.md) |
-| | Entity facets: workspace, KV, SQL, alarm, steps | `entity` | [entity-facets](entity-facets-spec.md) |
+| | Entity facets: workspace, KV, SQL, alarm | `entity` | [entity-facets](entity-facets-spec.md) |
 | Workflow | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
 | Machine host | What runs a machine for either product: the microVM and container mechanisms, the mount that puts a directory in a machine as its home, and the wire to the guest | `machine-proto`, `machine-host` | [machine-host](machine-host-spec.md) |
 | Machine | Persistent machines: a lightweight VM whose home directory an entity keeps | `machine` | [machine](machine-spec.md) |
@@ -114,7 +114,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `EntityStore` | `entity` | file-backed and in-memory stores | entity storage, per replica | plug point | entity-storage §3.2 |
 | The replica protocol | `entity` | `entity` | a shard's leader and its replicas | boundary, private to the crate | entity-storage §3.3 |
 | `BlockingIo` | `entity` | inline, thread pool | store calls | plug point | entity-storage §3.4 |
-| The facet seam | `entity` | the five facets | the entity host | boundary, private to the crate | entity-facets §3.1 |
+| The facet seam | `entity` | the four facets | the entity host | boundary, private to the crate | entity-facets §3.1 |
 | `FacetSet` and the facet handles | `entity` | `entity` | entity types that declare facets | boundary | entity-facets §3.2 |
 | `Workflow` | `workflow` | `Agent` | the workflow engine | plug point | workflow §3.1 |
 | `WorkflowEngine` | `workflow` | `workflow` | a workflow entity's hooks and handlers | boundary | workflow §3.2 |

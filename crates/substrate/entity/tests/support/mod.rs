@@ -2,8 +2,8 @@
 //! (docs/simulation-testing.md), so a sweep drives the entity its scenarios
 //! specify.
 //!
-//! `counter` is re-exported flat. `ledger`, `log`, and `pipeline` each define a
-//! message whose name another fixture uses too, so their suites name the module.
+//! `counter` is re-exported flat. `ledger` and `log` each define a message whose
+//! name another fixture uses too, so their suites name the module.
 
 // Each test binary compiles this module whole and uses only part of it.
 #![allow(dead_code, unused_imports)]
@@ -22,7 +22,6 @@ pub mod frame;
 #[cfg(feature = "sql")]
 pub mod ledger;
 pub mod log;
-pub mod pipeline;
 pub mod timer;
 
 pub use counter::*;
