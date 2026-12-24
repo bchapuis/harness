@@ -30,30 +30,18 @@ use crate::facet::blob_io::RootSet;
 /// The record tag of facet 0, the entity's own events.
 pub(crate) const EVENT_TAG: u8 = 0;
 
-/// A record, `[0x80 | version][tag][payload]` (entity-storage §11). Version 1
-/// had no version byte: a leading byte of at most [`MAX_TAG`] is its tag.
-pub(crate) const RECORD: compatibility::Format = compatibility::Format::new("entity.record", 2);
-
-/// The mark of a version byte, which no tag carries.
-const VERSION_MARK: u8 = 0x80;
+/// A record, `[version][tag][payload]` (entity-storage §11).
+pub(crate) const RECORD: compatibility::Format = compatibility::Format::new("entity.record", 3);
 
 /// The byte that leads every record this build writes.
 const VERSION_BYTE: u8 = {
-    assert!(RECORD.version() < VERSION_MARK as u16);
-    VERSION_MARK | RECORD.version() as u8
+    assert!(RECORD.version() <= u8::MAX as u16);
+    RECORD.version() as u8
 };
 
-/// The largest tag; the high bit is [`VERSION_MARK`].
-pub(crate) const MAX_TAG: u8 = 0x7F;
-
-/// The largest tag a built-in facet may take. A tag is permanent, so the upper
-/// half is left for facets defined elsewhere.
+/// The largest tag a built-in facet may take. A tag is permanent, so the tags
+/// above it are left for facets defined elsewhere.
 pub(crate) const MAX_BUILTIN_TAG: u8 = 0x3F;
-
-/// Tags of facets since removed (entity-facets §6.1): 5, the steps facet's, and
-/// 6, the disk facet's. No facet takes one again, so a journal that holds their
-/// records is refused and never misread.
-pub(crate) const RETIRED_TAGS: &[u8] = &[5, 6];
 
 /// A record, contribution, or tag a facet cannot interpret. The host aborts the
 /// activation rather than misread the entity's history.
@@ -68,29 +56,19 @@ impl std::fmt::Display for FacetError {
 
 impl std::error::Error for FacetError {}
 
-/// `payload` behind the version and its facet `tag`. Panics on a tag with the
-/// high bit set, which marks a version.
+/// `payload` behind the version and its facet `tag`.
 pub(crate) fn tag_record(tag: u8, payload: &[u8]) -> Vec<u8> {
-    assert!(
-        tag <= MAX_TAG,
-        "facet tag {tag} sets the reserved version bit; tags are 0..={MAX_TAG}"
-    );
     [&[VERSION_BYTE, tag], payload].concat()
 }
 
 /// A record's tag and payload, once its version is admitted.
 pub(crate) fn split_record(bytes: &[u8]) -> Result<(u8, &[u8]), FacetError> {
-    let (&lead, rest) = bytes
+    let (&found, rest) = bytes
         .split_first()
         .ok_or_else(|| FacetError("empty record (missing version)".into()))?;
     // Refused as a version skew, so nobody goes looking for a missing facet.
-    let found = if lead < VERSION_MARK {
-        1
-    } else {
-        u16::from(lead - VERSION_MARK)
-    };
     RECORD
-        .admit(found)
+        .admit(u16::from(found))
         .map_err(|refusal| FacetError(refusal.to_string()))?;
     let (&tag, payload) = rest
         .split_first()
@@ -675,10 +653,6 @@ impl<FS: FacetSeams> FacetCell<FS> {
                 (1..=MAX_BUILTIN_TAG).contains(&tag),
                 "facet tag {tag} is outside the built-in range 1..={MAX_BUILTIN_TAG}"
             );
-            assert!(
-                !RETIRED_TAGS.contains(&tag),
-                "facet tag {tag} is retired: journals written before its facet was removed hold it"
-            );
             assert!(seen.insert(tag), "duplicate facet tag {tag} in facet set");
         }
         FacetCell {
@@ -855,9 +829,9 @@ mod tests {
 
     #[test]
     fn a_record_round_trips_behind_its_version_and_tag() {
-        for tag in [EVENT_TAG, 3, MAX_TAG] {
+        for tag in [EVENT_TAG, 3, u8::MAX] {
             let record = tag_record(tag, &[1, 2, 3]);
-            assert_eq!(record, [0x82, tag, 1, 2, 3]);
+            assert_eq!(record, [3, tag, 1, 2, 3]);
             assert_eq!(split_record(&record).unwrap(), (tag, &[1, 2, 3][..]));
         }
     }
@@ -865,28 +839,19 @@ mod tests {
     #[test]
     fn a_record_cut_short_is_corrupt() {
         assert!(split_record(&[]).is_err());
-        assert!(split_record(&[0x82]).is_err());
+        assert!(split_record(&[3]).is_err());
     }
 
     #[test]
     fn a_record_of_another_version_is_refused_by_name() {
-        // Version 1 led with the tag, and no version byte.
-        for (record, found) in [
-            ([EVENT_TAG, 9, 9], 1),
-            ([MAX_TAG, 9, 9], 1),
-            ([0x83, 0, 9], 3),
-        ] {
+        for found in [2, 4] {
             assert_eq!(
-                split_record(&record).expect_err("another version").0,
-                format!("entity.record: found v{found}, this build reads v2"),
+                split_record(&[found, EVENT_TAG, 9])
+                    .expect_err("another version")
+                    .0,
+                format!("entity.record: found v{found}, this build reads v3"),
             );
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "reserved version bit")]
-    fn writing_a_tag_that_marks_a_version_panics() {
-        tag_record(0x80, &[1]);
     }
 
     #[test]

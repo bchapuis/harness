@@ -113,7 +113,7 @@ A workspace tar holds regular files, directories, and relative symbolic links un
 | 4 | `Eof` | empty, either direction: no more data follows |
 | 5 | `ExitStatus` | a 32-bit little-endian signed exit code from the guest, 255 when a signal ended the process and 127 when it could not start; ends the channel |
 
-A sender MUST NOT send a frame whose payload is over `MAX_FRAME_BYTES`. A receiver MUST skip a frame whose tag is not in this table, or whose body is shorter than its row gives, and read on.
+A sender MUST NOT send a frame whose payload is over `MAX_FRAME_BYTES`. A receiver MUST refuse a frame whose tag is not in this table, or whose body is not the length its row gives, and MUST NOT read on.
 
 The machine image's side:
 

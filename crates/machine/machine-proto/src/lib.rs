@@ -113,20 +113,23 @@ impl Frame {
         }
     }
 
-    /// `None` for an unknown tag or a short payload.
-    fn decode(body: &[u8]) -> Option<Frame> {
-        let (&tag, rest) = body.split_first()?;
-        Some(match tag {
-            0 => Frame::Data(rest.to_vec()),
-            1 => Frame::Stderr(rest.to_vec()),
-            2 => Frame::WindowChange {
-                cols: u16::from_le_bytes(rest.get(0..2)?.try_into().ok()?),
-                rows: u16::from_le_bytes(rest.get(2..4)?.try_into().ok()?),
+    /// Refuses an unknown tag, and a payload that is not its tag's length.
+    fn decode(body: &[u8]) -> io::Result<Frame> {
+        Ok(match *body {
+            [0, ref bytes @ ..] => Frame::Data(bytes.to_vec()),
+            [1, ref bytes @ ..] => Frame::Stderr(bytes.to_vec()),
+            [2, c0, c1, r0, r1] => Frame::WindowChange {
+                cols: u16::from_le_bytes([c0, c1]),
+                rows: u16::from_le_bytes([r0, r1]),
             },
-            3 => Frame::Signal(String::from_utf8_lossy(rest).into_owned()),
-            4 => Frame::Eof,
-            5 => Frame::ExitStatus(i32::from_le_bytes(rest.get(0..4)?.try_into().ok()?)),
-            _ => return None,
+            [3, ref name @ ..] => Frame::Signal(String::from_utf8_lossy(name).into_owned()),
+            [4] => Frame::Eof,
+            [5, a, b, c, d] => Frame::ExitStatus(i32::from_le_bytes([a, b, c, d])),
+            _ => {
+                let (tag, len) = (body.first(), body.len());
+                let why = format!("not a guest frame: tag {tag:?} in a body of {len} bytes");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+            }
         })
     }
 }
@@ -145,15 +148,10 @@ pub fn send(stream: &mut impl Write, frame: &Frame) -> io::Result<()> {
     frame::write(stream, &frame.encode())
 }
 
-/// The next frame. One whose tag this build does not know, or whose payload
-/// is short, is skipped, so a newer peer's frame is not an error. A frame over
-/// [`MAX_FRAME_BYTES`] is.
+/// The next frame. One this build does not know is an error, as is one over
+/// [`MAX_FRAME_BYTES`].
 pub fn recv(stream: &mut impl Read) -> io::Result<Frame> {
-    loop {
-        if let Some(frame) = Frame::decode(&frame::read(stream, MAX_FRAME_BYTES)?) {
-            return Ok(frame);
-        }
-    }
+    Frame::decode(&frame::read(stream, MAX_FRAME_BYTES)?)
 }
 
 /// Send a workspace tar: `Data` frames, then `Eof`.
@@ -217,11 +215,8 @@ mod tests {
             Frame::Eof,
             Frame::ExitStatus(-1),
         ] {
-            assert_eq!(Frame::decode(&frame.encode()), Some(frame));
+            assert_eq!(Frame::decode(&frame.encode()).expect("decode"), frame);
         }
-        assert_eq!(Frame::decode(&[99, 1, 2, 3]), None);
-        assert_eq!(Frame::decode(&[]), None);
-        assert_eq!(Frame::decode(&[5, 0]), None, "a short exit status");
     }
 
     /// The bytes of machine-host §3.2, written out: a built image speaks these.
@@ -255,12 +250,14 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_this_build_does_not_know_is_skipped() {
-        let mut wire = Vec::new();
-        frame::write(&mut wire, &[99, 1, 2, 3]).expect("unknown tag");
-        frame::write(&mut wire, &[5, 0]).expect("short status");
-        send(&mut wire, &Frame::Eof).expect("eof");
-        assert_eq!(recv(&mut &wire[..]).expect("recv"), Frame::Eof);
+    fn a_frame_this_build_does_not_know_is_refused() {
+        // An unknown tag, no tag, a short exit status, and an end with a payload.
+        for body in [&[99, 1, 2, 3][..], &[], &[5, 0], &[4, 0]] {
+            let mut wire = Vec::new();
+            frame::write(&mut wire, body).expect("write");
+            let refused = recv(&mut &wire[..]).expect_err("not a frame");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{body:?}");
+        }
     }
 
     #[test]

@@ -67,13 +67,9 @@ pub async fn send(stream: &mut (impl AsyncWrite + Unpin), frame: &Frame) -> io::
     write(stream, &frame.encode()).await
 }
 
-/// The next frame, as [`crate::recv`] gives it: an unknown one is skipped.
+/// The next frame, as [`crate::recv`] gives it.
 pub async fn recv(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Frame> {
-    loop {
-        if let Some(frame) = Frame::decode(&read(stream, MAX_FRAME_BYTES).await?) {
-            return Ok(frame);
-        }
-    }
+    Frame::decode(&read(stream, MAX_FRAME_BYTES).await?)
 }
 
 /// Why an exchange with a guest failed. Only a transport failure says the

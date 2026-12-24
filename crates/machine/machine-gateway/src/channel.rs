@@ -7,6 +7,7 @@
 //! client more window as soon as data arrives, whether or not the guest reads
 //! it, so that wait is the only bound on input, and [`STALL`] bounds the wait.
 
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -156,6 +157,9 @@ async fn output(guest: &mut (impl AsyncRead + Unpin), client: &ChannelWriteHalf<
             Ok(Frame::Stderr(bytes)) => client.extended_data_bytes(1, bytes).await,
             Ok(Frame::ExitStatus(status)) => return End::Exited(status),
             Ok(_) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::InvalidData => {
+                return End::Failed(format!("the machine's guest: {e}"));
+            }
             Err(_) => return End::Failed("the machine's guest went away".to_string()),
         };
         if sent.is_err() {

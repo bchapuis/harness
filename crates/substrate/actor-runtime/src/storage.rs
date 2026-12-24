@@ -193,7 +193,6 @@ impl FileRaftStorage {
 
 impl NodeStore {
     fn open(data_dir: &Path, node: NodeId) -> io::Result<Arc<NodeStore>> {
-        refuse_a_directory_per_group(data_dir)?;
         let dir = data_dir.join(node.to_string());
         wal::create_dir_all(&dir)?;
         let terms: Option<Vec<TermRecord>> = read_stamped(&dir.join("terms"), &TERMS, |body| {
@@ -528,26 +527,6 @@ fn oversized(entry: &RaftEntry) -> Option<usize> {
         EntryPayload::App(command) => Some(command.len()).filter(|len| *len > MAX_COMMAND_BYTES),
         _ => None,
     }
-}
-
-/// An earlier build kept `data_dir/<group>/<node>/`. Opened beside those, this
-/// one's empty files would forget the votes they hold.
-fn refuse_a_directory_per_group(data_dir: &Path) -> io::Result<()> {
-    let entries = match fs::read_dir(data_dir) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        entries => entries?,
-    };
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with("group-") {
-            return Err(invalid(format!(
-                "{} was written by another build, which kept a directory for each group: run a \
-                 build that reads it, and keep the node's state",
-                entry.path().display()
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// A file's bytes: the stamp, the record's XXH3-64 as a little-endian `u64`, and
@@ -1019,16 +998,5 @@ mod tests {
             damaged.contains("corrupt") && damaged.contains("remove"),
             "{damaged}"
         );
-    }
-
-    /// Read as a node with no state, it would vote again in terms it has voted
-    /// in.
-    #[test]
-    fn a_directory_per_group_of_an_earlier_build_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir_all(dir.path().join("group-0/node-1")).unwrap();
-        let why = refusal(dir.path());
-        assert!(why.contains("another build") && why.contains("group-0"));
-        assert!(!dir.path().join("node-1").exists());
     }
 }

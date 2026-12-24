@@ -234,10 +234,6 @@ At most one pending deadline per entity.
 | 2 | workspace | §5.1 |
 | 3 | SQL | §5.3 |
 | 4 | alarm | §5.4 |
-| 5 | retired with the steps facet | none |
-| 6 | retired with the disk facet | none |
-
-A retired tag MUST NOT be assigned again: a journal written while its facet existed holds its records, which §4.1 refuses.
 
 ### 6.2 Manifests and entity types
 

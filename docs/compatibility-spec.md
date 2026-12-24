@@ -71,7 +71,7 @@ Every durable or wire format MUST appear in this table.
 | `actor.raft.term` | 3 | `ACTERM`, ahead of the term and vote of each of a node's groups | actor-cluster §3.4 |
 | `actor.raft.snapshot` | 2 | `ACSNAP`, ahead of the persisted snapshot | actor-cluster §3.4 |
 | `actor.raft.voters` | 2 | `ACVOTR`, ahead of the applied voter set | actor-cluster §3.4 |
-| `entity.record` | 2 | the version byte, ahead of the tag | entity-storage §11 |
+| `entity.record` | 3 | the version byte, ahead of the tag | entity-storage §11 |
 | `entity.workspace.record` | 2 | `ENWSPC`, ahead of each payload | entity-facets §5.1 |
 | `entity.snapshot` | 3 | `ENSNAP`, ahead of the composite | entity-storage §11 |
 | `entity.store` | 1 | `ENSTOR`, once per store | entity-storage §11 |
