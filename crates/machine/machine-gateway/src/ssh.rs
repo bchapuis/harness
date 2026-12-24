@@ -134,7 +134,12 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for GatewayHandler<A, B> {
                 *self.attachment.lock().expect("attachment lock") = Some(attachment);
                 Ok(())
             }
-            Err(refusal) => session.disconnect(Disconnect::ByApplication, &refusal.to_string(), ""),
+            Err(refusal) => {
+                // In full, since a client can cut it short, and escaped, since
+                // a failed boot's ends with what the guest printed.
+                eprintln!("[gateway] {}", refusal.0.escape_debug());
+                session.disconnect(Disconnect::ByApplication, &refusal.to_string(), "")
+            }
         }
     }
 

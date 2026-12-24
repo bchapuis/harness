@@ -161,7 +161,23 @@ done
 PIDS=()
 # `${a[@]+…}`: bash 3.2, which macOS ships, treats an empty array as unset.
 cleanup() { kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null || true; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# A trap that does not exit lets the script go on where it was.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Wait until the process $1 has logged $3 to $2, or show why it never will.
+await() {
+  until grep -q "$3" "$2" 2>/dev/null; do
+    kill -0 "$1" 2>/dev/null || {
+      echo "It exited before it was ready. Its log, $2:" >&2
+      cat "$2" >&2
+      echo "If an earlier build wrote $DATA, set MACHINE_DATA to a new directory." >&2
+      exit 1
+    }
+    sleep 0.3
+  done
+}
 
 # --- The cluster --------------------------------------------------------------
 # A node serves no SSH: it admits the gateway as a cluster client, and serves
@@ -179,7 +195,7 @@ done
 
 # A node prints its relay's line once it hosts machines.
 for i in 1 2 3; do
-  until grep -q 'relay for gateways' "$DATA/node$i.log" 2>/dev/null; do sleep 0.3; done
+  await "${PIDS[i - 1]}" "$DATA/node$i.log" 'relay for gateways'
 done
 
 # --- The gateway -----------------------------------------------------------
@@ -190,10 +206,7 @@ echo "▸ starting the gateway (log in $DATA/gateway.log)"
   --port-base "$PORT_BASE" --relay-base "$RELAY_BASE" > "$DATA/gateway.log" 2>&1 &
 GATEWAY_PID=$!
 PIDS+=($GATEWAY_PID)
-until grep -q 'ssh gateway' "$DATA/gateway.log" 2>/dev/null; do
-  kill -0 "$GATEWAY_PID" 2>/dev/null || { cat "$DATA/gateway.log" >&2; exit 1; }
-  sleep 0.3
-done
+await "$GATEWAY_PID" "$DATA/gateway.log" 'ssh gateway'
 
 # --- The machine --------------------------------------------------------------
 # Provisioning is a journaled entity command (machine §4). The machine's SSH
@@ -244,18 +257,16 @@ EOF
 else
 if [ "$MECHANISM" = "microvm" ]; then
   CAVEAT=""
-  DEBUG="cat \${TMPDIR:-/tmp}/harness-machine-*/console.log"
 else
   CAVEAT="
   This is a container, not a VM: it runs \`--privileged\` on a shared kernel, so
   it is for development, and no init runs, so the image's services do not start.
 "
-  DEBUG="docker logs \$(docker ps -aq --filter name=harness-machine | head -1)"
 fi
 cat <<EOF
   SSH in. The first connection fetches the machine's base image to its node and
-  boots from it, so expect a few seconds. Your username is journaled as the principal, and the host key
-  you pin is the machine's own (machine-gateway §4):
+  boots from it, so expect a few seconds. Your username is journaled as the
+  principal, and the host key you pin is the machine's own (machine-gateway §4):
 
     ssh $SSH_OPTS -p $SSH_PORT alice@127.0.0.1
 
@@ -274,9 +285,9 @@ $CAVEAT
   boots it on another node with your workspace as last captured: your files, rewound at most 30s
   (--checkpoint-secs), behind the same host key. Nothing forks.
 
-  If a boot fails, the guest's own output says why:
+  If a boot fails, the gateway's log says why, with the guest's last output:
 
-    $DEBUG
+    grep 'attach:' $DATA/gateway.log
 EOF
 fi
 

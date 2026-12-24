@@ -46,14 +46,30 @@ fi
 # nodes' transports, 7500 the gateway's, and 8080 its HTTP.
 for p in 7401 7402 7403 7500 8080; do
   if (echo > "/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
-    echo "Port $p is busy. An old demo still running?  pkill -f 'agent-'" >&2
+    echo "Port $p is busy. An old demo still running?  pkill -f 'agent-(node|gateway)'" >&2
     exit 1
   fi
 done
 
 PIDS=()
-cleanup() { kill "${PIDS[@]}" 2>/dev/null || true; }
-trap cleanup EXIT INT TERM
+cleanup() { kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null || true; }
+trap cleanup EXIT
+# A trap that does not exit lets the script go on where it was.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Wait until the process $1 answers on port $2, or show its log, $3.
+await() {
+  until (echo > "/dev/tcp/127.0.0.1/$2") 2>/dev/null; do
+    kill -0 "$1" 2>/dev/null || {
+      echo "It exited before it was ready. Its log, $3:" >&2
+      cat "$3" >&2
+      echo "If an earlier build wrote $DATA, set AGENT_DATA to a new directory." >&2
+      exit 1
+    }
+    sleep 0.2
+  done
+}
 
 echo "▸ booting three nodes (logs in $DATA/node*.log)"
 for i in 1 2 3; do
@@ -64,9 +80,8 @@ for i in 1 2 3; do
   PIDS+=($!)
 done
 
-for i in 0 1 2; do
-  port=$((7401 + i))
-  until (echo > "/dev/tcp/127.0.0.1/$port") 2>/dev/null; do sleep 0.2; done
+for i in 1 2 3; do
+  await "${PIDS[i - 1]}" $((7400 + i)) "$DATA/node$i.log"
 done
 
 echo "▸ starting the HTTP gateway on 127.0.0.1:8080 (logs in $DATA/gateway.log)"
@@ -74,7 +89,7 @@ echo "▸ starting the HTTP gateway on 127.0.0.1:8080 (logs in $DATA/gateway.log
   --id "$GATEWAY_ID" --nodes 3 ${SECRET[@]+"${SECRET[@]}"} \
   > "$DATA/gateway.log" 2>&1 &
 PIDS+=($!)
-until (echo > "/dev/tcp/127.0.0.1/8080") 2>/dev/null; do sleep 0.2; done
+await "${PIDS[3]}" 8080 "$DATA/gateway.log"
 
 cat <<EOF
 
