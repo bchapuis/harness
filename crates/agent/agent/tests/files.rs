@@ -354,6 +354,61 @@ fn a_read_of_a_vanished_workspace_is_never_journaled() {
     assert_eq!(listed["entries"][0]["name"], "f", "{listed}");
 }
 
+/// Run one turn of `calls` with the file tools and a `shell`, let `after` change
+/// the workspace, and say whether the agent then hibernates.
+fn hibernates_after(calls: Vec<agent::ModelResponse>, after: impl FnOnce(&Path)) -> bool {
+    let root = tempfile::tempdir().expect("tempdir");
+    let sim = actor_simulation::Simulation::new(113);
+    let (system, recorder) = node(&sim);
+    let sandboxes = ScriptedSandboxes::echo();
+    let kind = filer().tool("shell", "run a command", &object(), NATIVE);
+    let entity_node = entity::EntityExt::entity_node(&system).facets_dir(root.path());
+    let agent_system = AgentSystem::builder(system.clone(), &solo(kind))
+        .entity_node(entity_node)
+        .host_all(
+            Arc::new(ScriptedModel::steps(calls)),
+            Some(Arc::new(sandboxes.clone())),
+        )
+        .build();
+    sim.block_on(async move {
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+    });
+    if let Some(workspace) = sandboxes.workspace() {
+        after(&workspace);
+    }
+    sim.run_for(SETTLE);
+    recorder.events().iter().any(|e| {
+        matches!(e.as_app(), Some(entity::EntityEvent::Deactivated { entity, .. })
+            if entity.key() == "s")
+    })
+}
+
+/// §5.2: a tool that only reads captures nothing, and leaves nothing that
+/// would hold the agent.
+#[test]
+fn an_agent_hibernates_after_a_tool_that_only_reads() {
+    let write = json!({ "path": "note", "content": "kept" });
+    let calls = vec![
+        tool_call("c1", "write_file", write),
+        tool_call("c2", "read_file", json!({ "path": "note" })),
+        tool_call("c3", "list_dir", json!({})),
+    ];
+    assert!(hibernates_after(calls, |_| ()));
+}
+
+/// §5.2: a command left running writes after the last capture of the run. No
+/// capture follows, so an agent held by the write would never sleep.
+#[test]
+fn an_agent_hibernates_over_what_a_command_wrote_too_late() {
+    let calls = vec![tool_call("c1", "shell", json!({}))];
+    assert!(hibernates_after(calls, |workspace| {
+        std::fs::write(workspace.join("server.log"), "late").expect("write");
+    }));
+}
+
 /// The directory under `root` that holds a file `name`.
 fn workspace_of(root: &Path, name: &str) -> std::path::PathBuf {
     let mut dirs = vec![root.to_path_buf()];

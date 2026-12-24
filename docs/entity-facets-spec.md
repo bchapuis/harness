@@ -34,6 +34,7 @@ A **facet** is a durable storage feature of one entity, built from records and b
 - **Composite snapshot:** facet 0's state and every declared facet's contribution at one position *S* of the record order.
 - **Accessor:** a declared facet's operations (§5) on a handler's context.
 - **Durable tree, exclusions:** the workspace directory's subdirectories, regular files, and symbolic links that have a valid UTF-8 path with no component among the facet's exclusions; the names an entity type declares with the facet, by default `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, and `build`.
+- **Uncaptured write:** a difference between the workspace's durable tree and its committed one, whoever made it and whether or not a capture of it failed.
 - **Deadline, alarm decision, alarm index:** the instant an entity's alarm is due; the first decision of the handler a due deadline starts (entity §4); the pending deadlines of one hosted type's entities in one shard, held by an entity of type `entity.AlarmIndex` (§6.2).
 - **Step, step id, memo, launch guard:** an external effect whose result returns to its entity as an `entity.StepDone` command (§6.2); the step's name; the committed results by step id; the steps the current activation has launched, never journaled.
 
@@ -51,6 +52,7 @@ A sealed boundary between the host and a facet; the facets of §5 are its only i
 | fold | a record carrying the facet's tag | the form with the record applied (§4.2) |
 | restore | the facet's contribution, or none | the form, empty without a contribution |
 | discard | a physical facet's form | nothing (§4.2) |
+| uncaptured | the form | whether it holds the entity resident (§4.2); no, for a facet but the workspace (§5.1) |
 | snapshot | the form | the contribution, its bulk bytes put in the blob area (§4.3) |
 | roots | the form | the root set (§4.4) |
 
@@ -94,6 +96,7 @@ A boundary between a consumer and the host.
 - A logical facet MUST fold a record only after its batch commits (**E1**).
 - A physical facet's form can run ahead of committed state only until the decision's outcome (the workspace's, until the next capture, §5.1).
 - On any outcome but a commit or an empty batch (entity §6), the host MUST discard a physical facet's form before the entity serves again (**E20**).
+- The host MUST NOT hibernate an entity while a facet's form holds it resident. It asks at the idle check that would otherwise hibernate the entity (entity §8), after every other condition, since the answer can cost a read of the whole form.
 - At hibernation the host MUST discard a physical facet's form once the snapshot is taken (entity §8). The form is a cache: the next activation rebuilds it, on whichever node leads then, and a form left behind would outlive what the entity later deletes from it.
 
 ### 4.3 The composite snapshot and capture
@@ -145,6 +148,11 @@ It keeps nothing else. The owner, the times, and the set-user-id, set-group-id, 
 - A capture of an unchanged tree stages nothing.
 - A capture or a clear replaces whatever the decision staged before it, so the last one decides what commits.
 - A clear empties the directory, the excluded names included, and stages the deletion of every durable path.
+- An uncaptured write MUST hold the entity resident (§4.2), with nothing asked of the entity type. The facet finds one by comparing the directory with the committed tree, as a capture does, and stages nothing. So a tree that was only read holds nothing, and neither does a change under an excluded name, which no capture would keep.
+- A directory that the facet cannot compare MUST hold the entity, and so MUST one that no capture would accept, over the bound for one. A directory that is lost MUST NOT: nothing is left in it to capture.
+- An entity type MAY declare with the facet that it gives up its uncaptured writes. They then hold nothing, and hibernation drops them. This is for a type whose captures already took all that it promised to keep.
+- The comparison sees what was written before it. An entity type that has something write the directory outside its handlers, and does not give up uncaptured writes, MUST refuse hibernation by the veto (entity §3.1) while that runs.
+- A forced step-down (entity §8) drops uncaptured writes whatever the type declares.
 - An entity type's exclusions are fixed: a capture reads a name excluded after its files were captured as their deletion.
 - The contribution is every durable path with all that is kept of it. A file's content travels as blobs. The root set is those and every blob a replayed or captured record names (**F3**).
 - A snapshot that finds a durable file differing from its committed content MUST fail.
