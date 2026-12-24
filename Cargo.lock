@@ -1976,6 +1976,7 @@ dependencies = [
  "actor-cluster",
  "actor-runtime",
  "entity",
+ "futures",
  "http-client",
  "machine",
  "machine-gateway",

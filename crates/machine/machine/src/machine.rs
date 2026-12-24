@@ -219,17 +219,11 @@ pub enum MachineEvent {
     },
 }
 
-/// What an activation holds and nothing durable does.
-#[derive(Default)]
-struct Activation {
-    running: Option<Arc<dyn RunningMachine>>,
-    last_capture: Option<Instant>,
-}
-
 /// The machine entity. `provider` is its node's provider.
 pub struct Machine<S: EntitySystem> {
     provider: Arc<dyn MachineProvider>,
-    act: Activation,
+    running: Option<Arc<dyn RunningMachine>>,
+    last_capture: Option<Instant>,
     _system: PhantomData<fn() -> S>,
 }
 
@@ -237,7 +231,8 @@ impl<S: EntitySystem> Machine<S> {
     pub fn new(provider: Arc<dyn MachineProvider>) -> Machine<S> {
         Machine {
             provider,
-            act: Activation::default(),
+            running: None,
+            last_capture: None,
             _system: PhantomData,
         }
     }
@@ -246,7 +241,7 @@ impl<S: EntitySystem> Machine<S> {
     /// guest died, by a panic or a power-off, no longer runs.
     async fn ensure_running(&mut self, ctx: &EntityCtx<Self>) -> Result<(), MachineError> {
         let state = ctx.state();
-        if let Some(running) = &self.act.running {
+        if let Some(running) = &self.running {
             if running.alive().await {
                 return Ok(());
             }
@@ -267,7 +262,7 @@ impl<S: EntitySystem> Machine<S> {
         };
         match self.provider.start(spec).await {
             Ok(running) => {
-                self.act.running = Some(running);
+                self.running = Some(running);
                 Ok(())
             }
             Err(e) => {
@@ -285,7 +280,7 @@ impl<S: EntitySystem> Machine<S> {
     }
 
     async fn stop_running(&mut self) {
-        if let Some(running) = self.act.running.take() {
+        if let Some(running) = self.running.take() {
             running.stop().await;
         }
     }
@@ -303,11 +298,11 @@ impl<S: EntitySystem> Machine<S> {
         stop: bool,
     ) -> Vec<MachineEvent> {
         let at_nanos = now.as_nanos();
-        let pulled = match &self.act.running {
+        let pulled = match &self.running {
             None => Ok(()),
             Some(running) => running.pull_workspace().await.map_err(|e| e.to_string()),
         };
-        let died = match &self.act.running {
+        let died = match &self.running {
             None => false,
             Some(running) => !running.alive().await,
         };
@@ -315,7 +310,7 @@ impl<S: EntitySystem> Machine<S> {
             self.stop_running().await;
         }
         let staged = ctx.workspace().capture();
-        self.act.last_capture = Some(now);
+        self.last_capture = Some(now);
         let mut events = Vec::new();
         let failure = match staged {
             Ok(stats) => {
@@ -345,7 +340,7 @@ impl<S: EntitySystem> Machine<S> {
         if !state.provisioned {
             return Err(MachineError::NotProvisioned);
         }
-        if self.act.running.is_some() {
+        if self.running.is_some() {
             return Err(MachineError::Running);
         }
         Ok(())
@@ -526,7 +521,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
     /// A running guest can hold writes no pull has brought here. What is in the
     /// directory uncaptured holds the machine by itself (entity-facets §5.1).
     fn can_hibernate(&self, state: &MachineState) -> bool {
-        state.attachments.is_empty() && self.act.running.is_none()
+        state.attachments.is_empty() && self.running.is_none()
     }
 
     async fn stopped(&mut self, _ctx: &HookCtx<Self>) {
@@ -549,7 +544,6 @@ impl<S: EntitySystem> EntityHandler<AlarmDue> for Machine<S> {
         ctx.alarm().set_after(state.alarm_cadence());
         let checkpoint = Duration::from_nanos(state.checkpoint_nanos);
         let due = self
-            .act
             .last_capture
             .is_none_or(|last| now.duration_since(last) >= checkpoint);
         if due {
@@ -611,12 +605,8 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
         if state.provisioned {
             return Err(MachineError::AlreadyProvisioned);
         }
-        let intervals = interval("checkpoint", msg.checkpoint)
-            .and_then(|checkpoint| Ok((checkpoint, interval("lease", msg.lease)?)));
-        let (checkpoint_nanos, lease_nanos) = match intervals {
-            Ok(intervals) => intervals,
-            Err(e) => return Err(e),
-        };
+        let checkpoint_nanos = interval("checkpoint", msg.checkpoint)?;
+        let lease_nanos = interval("lease", msg.lease)?;
         // An image the store does not hold fails here, not at every boot. One
         // being fetched will do: nothing boots yet.
         self.prepare(&msg.base_image).await?;
@@ -801,7 +791,9 @@ impl<S: EntitySystem> EntityHandler<SetBaseImage> for Machine<S> {
             return Err(MachineError::NotProvisioned);
         }
         self.prepare(&msg.image).await?;
-        journal(ctx, MachineEvent::BaseImageChanged { image: msg.image }).await
+        let changed = MachineEvent::BaseImageChanged { image: msg.image };
+        ctx.persist([changed]).await;
+        Ok(())
     }
 }
 
@@ -832,11 +824,10 @@ impl<S: EntitySystem> EntityHandler<ReadGatewayPolicy> for Machine<S> {
         if !state.provisioned {
             return Err(MachineError::NotProvisioned);
         }
-        let policy = GatewayPolicyReply {
+        Ok(GatewayPolicyReply {
             host_key_seed: state.host_key_seed.clone(),
             authorized_keys: state.authorized_keys.clone(),
-        };
-        Ok(policy)
+        })
     }
 }
 
@@ -886,7 +877,7 @@ impl<S: EntitySystem> EntityHandler<ReadStatus> for Machine<S> {
             workspace_capture_skips: state.workspace_capture_skips,
             workspace_bytes: committed.map_or(0, |tree| tree.bytes),
             workspace_digest: committed.map(|tree| tree.digest),
-            running: self.act.running.is_some(),
+            running: self.running.is_some(),
         }
     }
 }
@@ -937,15 +928,12 @@ impl<S: EntitySystem> EntityHandler<ReadWorkspaceFile> for Machine<S> {
         msg: ReadWorkspaceFile,
         ctx: &mut EntityCtx<Self>,
     ) -> Result<Vec<u8>, MachineError> {
-        let state = ctx.state();
-        (|| {
-            self.workspace_guard(state)?;
-            let path = workspace_path(&msg.path)?;
-            let dir = self.workspace_dir(ctx)?;
-            check_regular(&dir, path).map_err(workspace_err)?;
-            check_file_size(dir.metadata(path).map_err(workspace_err)?.len())?;
-            dir.read(path).map_err(workspace_err)
-        })()
+        self.workspace_guard(ctx.state())?;
+        let path = workspace_path(&msg.path)?;
+        let dir = self.workspace_dir(ctx)?;
+        check_regular(&dir, path).map_err(workspace_err)?;
+        check_file_size(dir.metadata(path).map_err(workspace_err)?.len())?;
+        dir.read(path).map_err(workspace_err)
     }
 }
 
@@ -974,28 +962,25 @@ impl<S: EntitySystem> EntityHandler<ListWorkspace> for Machine<S> {
         msg: ListWorkspace,
         ctx: &mut EntityCtx<Self>,
     ) -> Result<Vec<WorkspaceFileInfo>, MachineError> {
-        let state = ctx.state();
-        (|| {
-            self.workspace_guard(state)?;
-            let mut dir = self.workspace_dir(ctx)?;
-            if !msg.path.is_empty() {
-                dir = dir
-                    .open_dir(workspace_path(&msg.path)?)
-                    .map_err(workspace_err)?;
-            }
-            let mut entries = Vec::new();
-            for entry in dir.entries().map_err(workspace_err)? {
-                let entry = entry.map_err(workspace_err)?;
-                let meta = entry.metadata().map_err(workspace_err)?;
-                entries.push(WorkspaceFileInfo {
-                    name: entry.file_name().to_string_lossy().into_owned(),
-                    len: meta.len(),
-                    is_dir: meta.is_dir(),
-                });
-            }
-            entries.sort_by(|a, b| a.name.cmp(&b.name));
-            Ok(entries)
-        })()
+        self.workspace_guard(ctx.state())?;
+        let mut dir = self.workspace_dir(ctx)?;
+        if !msg.path.is_empty() {
+            dir = dir
+                .open_dir(workspace_path(&msg.path)?)
+                .map_err(workspace_err)?;
+        }
+        let mut entries = Vec::new();
+        for entry in dir.entries().map_err(workspace_err)? {
+            let entry = entry.map_err(workspace_err)?;
+            let meta = entry.metadata().map_err(workspace_err)?;
+            entries.push(WorkspaceFileInfo {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                len: meta.len(),
+                is_dir: meta.is_dir(),
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
     }
 }
 

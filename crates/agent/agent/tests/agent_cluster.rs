@@ -124,12 +124,15 @@ impl Cluster {
     /// back after a fault and waits for the outcome. Panics unless it completes within `settle`.
     fn complete(&self, node: usize, id: &str, turn_id: &'static str, settle: Duration) -> String {
         let agent = self.agent(node, "worker", id);
+        let clock = self.sim.clock();
         self.sim.run_for_output(settle, async move {
             loop {
                 let outcome = agent.prompt_timeout(turn(turn_id, "go"), settle).await;
                 if let Ok(Ok(completion)) = outcome {
                     return completion.content().to_string();
                 }
+                // A submit can fail at once, and no virtual time passes then.
+                clock.sleep(Duration::from_millis(100)).await;
             }
         })
     }

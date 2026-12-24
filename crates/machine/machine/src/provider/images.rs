@@ -21,6 +21,8 @@ use std::time::Duration;
 use std::time::SystemTime;
 
 use actor::BoxFuture;
+use futures::TryStreamExt;
+use futures::stream::BoxStream;
 use tokio::sync::watch;
 
 use super::ImageStatus;
@@ -31,18 +33,11 @@ use crate::ImageId;
 pub trait ImageStore: Send + Sync + 'static {
     /// The bytes of `image` from the first one. An error, in bounded time, if
     /// the store does not hold it.
-    fn open<'a>(
-        &'a self,
-        image: &'a ImageId,
-    ) -> BoxFuture<'a, Result<Box<dyn ImageBytes>, ProviderError>>;
+    fn open<'a>(&'a self, image: &'a ImageId) -> BoxFuture<'a, Result<ImageBytes, ProviderError>>;
 }
 
-/// An image on its way out of an [`ImageStore`] (machine §3.6).
-pub trait ImageBytes: Send + 'static {
-    /// The next bytes, or `None` after the last. An image cut short is an
-    /// error.
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, ProviderError>>;
-}
+/// An image's bytes in order, a piece at a time. One cut short ends in an error.
+pub type ImageBytes = BoxStream<'static, Result<Vec<u8>, ProviderError>>;
 
 /// Where a node's images come from, and where it holds them.
 pub struct ImageConfig {
@@ -221,7 +216,7 @@ impl NodeImages {
             .map_err(failed_io)?;
         let mut pending = Vec::new();
         loop {
-            let piece = tokio::time::timeout(stall, bytes.next()).await;
+            let piece = tokio::time::timeout(stall, bytes.try_next()).await;
             let piece = piece
                 .map_err(|_| failed(format!("the image store sent nothing for {stall:?}")))?
                 .map_err(|e| failed(e.0))?;
@@ -354,6 +349,8 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
+    use futures::StreamExt;
+    use futures::stream;
     use tokio::sync::Semaphore;
 
     use super::*;
@@ -376,41 +373,35 @@ mod tests {
         permits: Arc<Semaphore>,
     }
 
-    struct Pieces {
-        left: std::vec::IntoIter<Vec<u8>>,
-        cut: bool,
-        permits: Arc<Semaphore>,
-    }
-
-    impl ImageBytes for Pieces {
-        fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, ProviderError>> {
-            Box::pin(async {
-                self.permits.acquire().await.expect("never closed").forget();
-                match self.left.next() {
-                    None if self.cut => Err(ProviderError("cut short".into())),
-                    piece => Ok(piece),
+    /// The end takes a permit too.
+    fn yielding(pieces: Vec<Vec<u8>>, cut: bool, permits: Arc<Semaphore>) -> ImageBytes {
+        let next = move |mut left: std::vec::IntoIter<Vec<u8>>| {
+            let permits = Arc::clone(&permits);
+            async move {
+                permits.acquire().await.expect("never closed").forget();
+                match left.next() {
+                    None if cut => Err(ProviderError("cut short".into())),
+                    piece => Ok(piece.map(|piece| (piece, left))),
                 }
-            })
-        }
+            }
+        };
+        stream::try_unfold(pieces.into_iter(), next).boxed()
     }
 
     impl ImageStore for Store {
         fn open<'a>(
             &'a self,
             _image: &'a ImageId,
-        ) -> BoxFuture<'a, Result<Box<dyn ImageBytes>, ProviderError>> {
+        ) -> BoxFuture<'a, Result<ImageBytes, ProviderError>> {
             self.opened.fetch_add(1, Ordering::Relaxed);
             let holds = self.holds.lock().unwrap().clone();
-            let cut = matches!(holds, Holds::CutShort(_));
             let permits = Arc::clone(&self.permits);
             Box::pin(async move {
                 match holds {
                     Holds::Nothing => Err(ProviderError("no such image".into())),
                     Holds::Silence => std::future::pending().await,
-                    Holds::Pieces(pieces) | Holds::CutShort(pieces) => {
-                        let left = pieces.into_iter();
-                        Ok(Box::new(Pieces { left, cut, permits }) as Box<dyn ImageBytes>)
-                    }
+                    Holds::Pieces(pieces) => Ok(yielding(pieces, false, permits)),
+                    Holds::CutShort(pieces) => Ok(yielding(pieces, true, permits)),
                 }
             })
         }

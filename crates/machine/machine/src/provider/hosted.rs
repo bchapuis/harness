@@ -132,8 +132,8 @@ impl Drop for Root {
 impl HostedProvider {
     /// `node` scopes the machines' names, and `roots` is the directory, this
     /// node's own, that holds each running machine's root, copied from the
-    /// images of `images`. A machine gets a network
-    /// only with an `egress` configuration and a host that supports it.
+    /// images of `images`. A machine gets a network only with an `egress`
+    /// configuration and a host that supports it.
     ///
     /// The machines an earlier process of this node left running are stopped
     /// first and their egress removed. One that might still run fails the
@@ -525,7 +525,7 @@ mod tests {
         fn open<'a>(
             &'a self,
             image: &'a ImageId,
-        ) -> BoxFuture<'a, Result<Box<dyn crate::ImageBytes>, ProviderError>> {
+        ) -> BoxFuture<'a, Result<crate::ImageBytes, ProviderError>> {
             Box::pin(async move { Err(ProviderError(format!("no {image} in the store"))) })
         }
     }

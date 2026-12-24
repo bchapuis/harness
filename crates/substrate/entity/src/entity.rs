@@ -160,9 +160,9 @@ pub struct EventHistory<E> {
 }
 
 /// What a lifecycle hook receives (§3.1): the entity id, the system, a
-/// self-reference, the state, the blob area, death watch, and a callback on commit. It has no persist
-/// and no facet accessor, so a hook cannot stage a write that no command would
-/// commit.
+/// self-reference, the state, the blob area, death watch, and a callback on
+/// commit. It has no persist and no facet accessor, so a hook cannot stage a
+/// write that no command would commit.
 pub struct HookCtx<G: Entity> {
     activation: Arc<Activation<G>>,
     system: G::System,

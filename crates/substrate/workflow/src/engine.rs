@@ -129,8 +129,8 @@ impl<D: Workflow> WorkflowEngine<D> {
     }
 
     /// Whether the activation may hibernate (§6): the last tick concluded
-    /// quiescence, and nothing has committed or been woken since. A consumer may conjoin
-    /// its own condition, never widen it.
+    /// quiescence, and nothing has committed or been woken since. A consumer may
+    /// conjoin its own condition, never widen it.
     pub fn quiescent(&self) -> bool {
         let scope = self.lock();
         scope.quiescent && !scope.tick_owed

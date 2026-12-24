@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use actor::BoxFuture;
+use futures::StreamExt;
 use machine::BootSpec;
 use machine::ImageBytes;
 use machine::ImageConfig;
@@ -80,24 +81,12 @@ async fn sh(provider: &hosted::HostedProvider, machine: &entity::EntityId, scrip
 /// The one image, read whole.
 struct OneImage(PathBuf);
 
-struct Whole(Option<Vec<u8>>);
-
 impl ImageStore for OneImage {
-    fn open<'a>(
-        &'a self,
-        _image: &'a ImageId,
-    ) -> BoxFuture<'a, Result<Box<dyn ImageBytes>, ProviderError>> {
+    fn open<'a>(&'a self, _image: &'a ImageId) -> BoxFuture<'a, Result<ImageBytes, ProviderError>> {
         Box::pin(async {
             let bytes = std::fs::read(&self.0)?;
-            Ok(Box::new(Whole(Some(bytes))) as Box<dyn ImageBytes>)
+            Ok(futures::stream::iter([Ok(bytes)]).boxed())
         })
-    }
-}
-
-impl ImageBytes for Whole {
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, ProviderError>> {
-        let bytes = self.0.take();
-        Box::pin(async { Ok(bytes) })
     }
 }
 

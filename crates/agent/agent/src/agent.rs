@@ -1378,8 +1378,7 @@ impl<S: EntitySystem> EntityHandler<ReadRunOutcome> for Agent<S> {
         msg: ReadRunOutcome,
         ctx: &mut EntityCtx<Self>,
     ) -> Option<RunOutcome> {
-        let state = ctx.state();
-        state.outcome(&msg.turn)
+        ctx.state().outcome(&msg.turn)
     }
 }
 

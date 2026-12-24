@@ -141,24 +141,22 @@ The opener's side:
 
 - It MUST take absent as leave to ask another node, and MUST fail once every node has answered absent, refused, or nothing.
 
-### 3.6 The image store: `ImageStore`, `ImageBytes`
+### 3.6 The image store: `ImageStore`
 
 A plug point between a node's provider (caller) and a deployment's store of base images (implementer). The store is outside the cluster, and every node that can host a machine reads the same one.
 
 ```rust
 pub trait ImageStore: Send + Sync + 'static {
-    async fn open(&self, image: &ImageId) -> Result<Box<dyn ImageBytes>, ProviderError>;
-}
-
-pub trait ImageBytes: Send + 'static {
-    async fn next(&mut self) -> Result<Option<Vec<u8>>, ProviderError>;
+    async fn open(&self, image: &ImageId) -> Result<ImageBytes, ProviderError>;
 }
 ```
+
+`ImageBytes` is a stream of pieces, each a `Result<Vec<u8>, ProviderError>`.
 
 The store's side:
 
 - `open` MUST yield the image's bytes from the first one, and MUST fail for an image the store does not hold. It MUST do either in bounded time.
-- `next` yields the bytes in order, a piece at a time, and nothing after the last. It MUST fail for an image cut short.
+- The stream yields the bytes in order, a piece at a time, and ends after the last. It MUST fail for an image cut short.
 
 The provider's side:
 

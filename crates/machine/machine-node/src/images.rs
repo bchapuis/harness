@@ -5,18 +5,19 @@
 //! name the `image-id` subcommand prints. The server needs no trust and no
 //! credentials: whatever it answers is checked against the id.
 
-use std::fs::File;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use actor::BoxFuture;
+use futures::StreamExt;
+use futures::stream;
 use http_client::Origin;
-use http_client::Reader;
 use machine::ImageBytes;
 use machine::ImageId;
 use machine::ImageStore;
 use machine::ProviderError;
+use tokio::fs::File;
+use tokio::io::AsyncReadExt;
 
 /// The store at `source`: the URL that an image's id completes, or a directory.
 pub fn open(source: &str) -> Result<Arc<dyn ImageStore>, String> {
@@ -44,46 +45,21 @@ pub fn open(source: &str) -> Result<Arc<dyn ImageStore>, String> {
 
 struct Directory(PathBuf);
 
-/// How much of a file one piece holds.
-const PIECE_BYTES: u64 = 1024 * 1024;
-
-struct FileBytes(Option<File>);
+/// The most of a file one piece holds.
+const PIECE_BYTES: usize = 1024 * 1024;
 
 impl ImageStore for Directory {
-    fn open<'a>(
-        &'a self,
-        image: &'a ImageId,
-    ) -> BoxFuture<'a, Result<Box<dyn ImageBytes>, ProviderError>> {
+    fn open<'a>(&'a self, image: &'a ImageId) -> BoxFuture<'a, Result<ImageBytes, ProviderError>> {
         let path = self.0.join(image.to_string());
         Box::pin(async move {
-            let shown = path.display().to_string();
-            let file = tokio::task::spawn_blocking(move || File::open(path)).await;
-            let file = file.map_err(std::io::Error::from).and_then(|file| file);
-            let file = file.map_err(|e| ProviderError(format!("image store: {shown}: {e}")))?;
-            Ok(Box::new(FileBytes(Some(file))) as Box<dyn ImageBytes>)
-        })
-    }
-}
-
-impl ImageBytes for FileBytes {
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, ProviderError>> {
-        let file = self.0.take();
-        Box::pin(async move {
-            let Some(mut file) = file else {
-                return Ok(None);
-            };
-            let read = move || {
-                let mut piece = Vec::new();
-                (&mut file).take(PIECE_BYTES).read_to_end(&mut piece)?;
-                std::io::Result::Ok((file, piece))
-            };
-            let read = tokio::task::spawn_blocking(read).await;
-            let (file, piece) = read.map_err(std::io::Error::from)??;
-            if piece.is_empty() {
-                return Ok(None);
-            }
-            self.0 = Some(file);
-            Ok(Some(piece))
+            let failed = |e| ProviderError(format!("image store: {}: {e}", path.display()));
+            let file = File::open(&path).await.map_err(failed)?;
+            let pieces = stream::try_unfold(file, |mut file| async {
+                let mut piece = Vec::with_capacity(PIECE_BYTES);
+                let read = file.read_buf(&mut piece).await?;
+                Ok((read > 0).then_some((piece, file)))
+            });
+            Ok(pieces.boxed())
         })
     }
 }
@@ -94,38 +70,31 @@ struct Server {
     path: String,
 }
 
-struct BodyBytes(Reader);
-
 impl ImageStore for Server {
-    fn open<'a>(
-        &'a self,
-        image: &'a ImageId,
-    ) -> BoxFuture<'a, Result<Box<dyn ImageBytes>, ProviderError>> {
+    fn open<'a>(&'a self, image: &'a ImageId) -> BoxFuture<'a, Result<ImageBytes, ProviderError>> {
         Box::pin(async move {
             let path = format!("{}{image}", self.path);
-            let failed = |e: String| ProviderError(format!("image store: {e}"));
             let exchange = self.origin.exchange("GET", &path, &[], b"");
             let (status, body) = exchange.await.map_err(failed)?;
             if status != 200 {
                 return Err(failed(format!("{path} was answered with status {status}")));
             }
-            Ok(Box::new(BodyBytes(body)) as Box<dyn ImageBytes>)
+            let pieces = stream::try_unfold(body, |mut body| async {
+                let piece = body.next_chunk().await.map_err(failed)?;
+                Ok(piece.map(|piece| (piece, body)))
+            });
+            Ok(pieces.boxed())
         })
     }
 }
 
-impl ImageBytes for BodyBytes {
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, ProviderError>> {
-        Box::pin(async {
-            let piece = self.0.next_chunk().await;
-            piece.map_err(|e| ProviderError(format!("image store: {e}")))
-        })
-    }
+fn failed(e: String) -> ProviderError {
+    ProviderError(format!("image store: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::AsyncReadExt;
+    use futures::TryStreamExt;
     use tokio::io::AsyncWriteExt;
 
     use super::*;
@@ -154,7 +123,7 @@ mod tests {
     async fn whole(store: &dyn ImageStore, image: &ImageId) -> Result<Vec<u8>, ProviderError> {
         let mut bytes = store.open(image).await?;
         let mut whole = Vec::new();
-        while let Some(piece) = bytes.next().await? {
+        while let Some(piece) = bytes.try_next().await? {
             whole.extend(piece);
         }
         Ok(whole)
@@ -164,7 +133,7 @@ mod tests {
     async fn a_directory_yields_an_image_whole_and_refuses_one_it_lacks() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = open(dir.path().to_str().expect("UTF-8")).expect("a store");
-        for content in [vec![7; 2 * PIECE_BYTES as usize + 3], Vec::new()] {
+        for content in [vec![7; 2 * PIECE_BYTES + 3], Vec::new()] {
             let image = ImageId::of(&content[..]).expect("read");
             let missing = whole(&*store, &image).await.expect_err("not there");
             assert!(missing.0.contains(&image.to_string()), "{missing}");

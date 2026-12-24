@@ -13,6 +13,7 @@ actor.workspace = true
 actor-cluster.workspace = true
 actor-runtime.workspace = true
 entity.workspace = true
+futures.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
 http-client.workspace = true

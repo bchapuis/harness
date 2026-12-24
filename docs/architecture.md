@@ -122,7 +122,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | The guest wire | `machine-proto` | `machine-guest` under `guest/` | a machine provider, a gateway's channels, the agent's `Native` tier | boundary | machine-host §3.2 |
 | The mount | `machine-host` | the container mechanism, which shares the directory, and the microVM mechanism, which copies it | a machine provider, the agent's `Native` tier | boundary | machine-host §3.3 |
 | `MachineProvider`, `RunningMachine` | `machine` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
-| `ImageStore`, `ImageBytes` | `machine` | a directory, or a web server, in `machine-node` | the hosted binding's fetches | plug point | machine §3.6 |
+| `ImageStore` | `machine` | a directory, or a web server, in `machine-node` | the hosted binding's fetches | plug point | machine §3.6 |
 | The relay | `machine` | each `machine-node` | a gateway's channels | boundary | machine §3.5 |
 | `Model` | `agent` | `AnthropicModel` in `agent-anthropic` | the run loop | plug point | agent §3.1 |
 | `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-node` | `AnthropicModel` | plug point | agent §3.2 |
