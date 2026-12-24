@@ -15,7 +15,7 @@ actor-runtime.workspace = true
 entity.workspace = true
 agent.workspace = true
 agent-anthropic.workspace = true
-agent-http.workspace = true
+http-client.workspace = true
 agent-sandbox = { workspace = true, features = ["compute", "native"] }
 rustix.workspace = true
 tokio.workspace = true

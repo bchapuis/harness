@@ -38,9 +38,13 @@ use machine_proto::GUEST_PORT;
 use machine_proto::aio;
 
 use super::BootSpec;
+use super::ImageConfig;
+use super::ImageStatus;
 use super::MachineProvider;
 use super::ProviderError;
 use super::RunningMachine;
+use super::images::NodeImages;
+use crate::ImageId;
 use crate::egress;
 use crate::egress::Egress;
 use crate::egress::EgressConfig;
@@ -75,6 +79,7 @@ pub struct HostedProvider {
     host: Arc<dyn MachineHost>,
     node: String,
     roots: PathBuf,
+    images: Arc<NodeImages>,
     egress: Option<Arc<Egress>>,
     serving: Serving,
 }
@@ -126,7 +131,8 @@ impl Drop for Root {
 
 impl HostedProvider {
     /// `node` scopes the machines' names, and `roots` is the directory, this
-    /// node's own, that holds each running machine's root. One gets a network
+    /// node's own, that holds each running machine's root, copied from the
+    /// images of `images`. A machine gets a network
     /// only with an `egress` configuration and a host that supports it.
     ///
     /// The machines an earlier process of this node left running are stopped
@@ -136,9 +142,10 @@ impl HostedProvider {
         host: Arc<dyn MachineHost>,
         node: impl Into<String>,
         roots: impl Into<PathBuf>,
+        images: ImageConfig,
         egress: Option<EgressConfig>,
     ) -> Result<HostedProvider, ProviderError> {
-        HostedProvider::with_runner(host, node, roots, egress, Arc::new(egress::run)).await
+        HostedProvider::with_runner(host, node, roots, images, egress, Arc::new(egress::run)).await
     }
 
     /// [`new`](HostedProvider::new), with `run` in place of the host's
@@ -147,6 +154,7 @@ impl HostedProvider {
         host: Arc<dyn MachineHost>,
         node: impl Into<String>,
         roots: impl Into<PathBuf>,
+        images: ImageConfig,
         egress: Option<EgressConfig>,
         run: egress::Run,
     ) -> Result<HostedProvider, ProviderError> {
@@ -161,6 +169,7 @@ impl HostedProvider {
             host,
             node,
             roots,
+            images: NodeImages::new(images)?,
             egress,
             serving: Serving::default(),
         };
@@ -241,13 +250,11 @@ async fn fresh_root(base_image: PathBuf, root: PathBuf) -> io::Result<Root> {
 }
 
 impl MachineProvider for HostedProvider {
-    fn check_image(&self, base_image: &str) -> Result<(), ProviderError> {
-        match Path::new(base_image).is_file() {
-            true => Ok(()),
-            false => Err(ProviderError(format!(
-                "base image {base_image}: not a file on this node"
-            ))),
-        }
+    fn prepare_image(
+        &self,
+        image: &ImageId,
+    ) -> BoxFuture<'static, Result<ImageStatus, ProviderError>> {
+        Box::pin(Arc::clone(&self.images).prepare(*image))
     }
 
     fn start(
@@ -258,6 +265,7 @@ impl MachineProvider for HostedProvider {
         let machine = spec.machine;
         let id = self.local_id(&machine);
         let root = self.roots.join(format!("{id}.img"));
+        let base_image = self.images.path(&spec.base_image);
         let serving = Arc::clone(&self.serving);
         let mut egress = self.egress.clone();
         let mut machine_spec = MachineSpec {
@@ -269,13 +277,12 @@ impl MachineProvider for HostedProvider {
             network: None,
         };
         Box::pin(async move {
-            let base_image = PathBuf::from(spec.base_image);
             let (root, wired, live) = loop {
                 let copied = fresh_root(base_image.clone(), root.clone()).await;
                 let root = copied.map_err(|e| {
                     ProviderError(format!(
                         "{machine}: root from base image {}: {e}",
-                        base_image.display()
+                        spec.base_image
                     ))
                 })?;
                 // After the root, which names the egress: a node killed in
@@ -511,9 +518,40 @@ mod tests {
         EntityId::new(crate::MACHINE_TYPE, "box")
     }
 
+    /// Holds nothing: what a test boots, its node already holds.
+    struct EmptyStore;
+
+    impl crate::ImageStore for EmptyStore {
+        fn open<'a>(
+            &'a self,
+            image: &'a ImageId,
+        ) -> BoxFuture<'a, Result<Box<dyn crate::ImageBytes>, ProviderError>> {
+            Box::pin(async move { Err(ProviderError(format!("no {image} in the store"))) })
+        }
+    }
+
+    /// The images directory beside `roots`, over an empty store.
+    fn images(roots: &Path) -> ImageConfig {
+        ImageConfig {
+            store: Arc::new(EmptyStore),
+            dir: roots.parent().expect("a directory").join("images"),
+            max_held_bytes: u64::MAX,
+        }
+    }
+
+    /// An image held by every node whose roots are in `scratch`.
+    fn held_image(scratch: &Path) -> PathBuf {
+        let bytes = b"the base image";
+        let id = ImageId::of(&bytes[..]).expect("read");
+        std::fs::create_dir_all(scratch.join("images")).expect("images");
+        let path = scratch.join("images").join(id.to_string());
+        std::fs::write(&path, bytes).expect("base image");
+        path
+    }
+
     async fn provider(host: &Arc<Scribbler>, node: &str, roots: &Path) -> HostedProvider {
         let host = Arc::clone(host) as Arc<dyn MachineHost>;
-        let made = HostedProvider::new(host, node, roots, None).await;
+        let made = HostedProvider::new(host, node, roots, images(roots), None).await;
         made.expect("provider")
     }
 
@@ -537,7 +575,8 @@ mod tests {
         let pool = "172.31.0.0/24".parse().expect("a pool");
         let config = EgressConfig::new("wan0", pool, Vec::new()).expect("a config");
         let host = Arc::clone(host) as Arc<dyn MachineHost>;
-        let made = HostedProvider::with_runner(host, node, roots, Some(config), Arc::new(run));
+        let (images, run) = (images(roots), Arc::new(run));
+        let made = HostedProvider::with_runner(host, node, roots, images, Some(config), run);
         (made.await.expect("provider"), commands)
     }
 
@@ -550,8 +589,9 @@ mod tests {
     }
 
     fn boot_spec(base_image: &Path) -> BootSpec {
+        let name = base_image.file_name().expect("a held image");
         BootSpec {
-            base_image: base_image.to_str().expect("a UTF-8 path").to_owned(),
+            base_image: name.to_str().expect("UTF-8").parse().expect("an id"),
             workspace: base_image.parent().expect("a directory").to_path_buf(),
             vcpus: 1,
             memory_mib: 64,
@@ -563,8 +603,7 @@ mod tests {
     #[tokio::test]
     async fn every_boot_starts_on_a_fresh_copy_of_the_base_image() {
         let scratch = tempfile::tempdir().expect("tempdir");
-        let base = scratch.path().join("base.img");
-        std::fs::write(&base, b"the base image").expect("base image");
+        let base = held_image(scratch.path());
         let roots = scratch.path().join("roots");
         let host = Arc::new(Scribbler::default());
         let provider = provider(&host, "n1", &roots).await;
@@ -590,13 +629,16 @@ mod tests {
     #[tokio::test]
     async fn a_node_without_the_base_image_refuses_it_and_fails_the_boot() {
         let scratch = tempfile::tempdir().expect("tempdir");
-        let missing = scratch.path().join("missing.img");
+        let missing = held_image(scratch.path());
+        std::fs::remove_file(&missing).expect("remove");
         let roots = scratch.path().join("roots");
         let host = Arc::new(Scribbler::default());
         let provider = provider(&host, "n1", &roots).await;
 
-        let refused = provider.check_image(missing.to_str().expect("UTF-8"));
-        assert!(refused.expect_err("refused").0.contains("not a file"));
+        let refused = provider
+            .prepare_image(&boot_spec(&missing).base_image)
+            .await;
+        assert!(refused.expect_err("refused").0.contains("in the store"));
         let Err(failed) = provider.start(boot_spec(&missing)).await else {
             panic!("a boot without its base image must fail");
         };
@@ -607,8 +649,7 @@ mod tests {
     #[tokio::test]
     async fn a_restarted_node_stops_the_machines_its_killed_process_left() {
         let scratch = tempfile::tempdir().expect("tempdir");
-        let base = scratch.path().join("base.img");
-        std::fs::write(&base, b"the base image").expect("base image");
+        let base = held_image(scratch.path());
         let host = Arc::new(Scribbler::default());
         let (one, two) = (scratch.path().join("1"), scratch.path().join("2"));
         killed_node(&host, "n1", &one, &base).await;
@@ -622,7 +663,7 @@ mod tests {
         // tries again the next time.
         let stuck = |on| host.stuck.store(on, std::sync::atomic::Ordering::Relaxed);
         stuck(true);
-        let started = HostedProvider::new(host.clone(), "n1", &one, None).await;
+        let started = HostedProvider::new(host.clone(), "n1", &one, images(&one), None).await;
         assert!(started.is_err_and(|e| e.0.contains("no daemon")));
         stuck(false);
         provider(&host, "n1", &one).await;
@@ -636,8 +677,7 @@ mod tests {
     #[tokio::test]
     async fn a_restarted_node_removes_the_egress_its_killed_process_left() {
         let scratch = tempfile::tempdir().expect("tempdir");
-        let base = scratch.path().join("base.img");
-        std::fs::write(&base, b"the base image").expect("base image");
+        let base = held_image(scratch.path());
         let host = Arc::new(Scribbler::default());
         let (one, two) = (scratch.path().join("1"), scratch.path().join("2"));
         for (node, roots) in [("n1", &one), ("n2", &two)] {
@@ -665,8 +705,7 @@ mod tests {
     #[tokio::test]
     async fn a_machine_with_egress_is_started_with_its_network() {
         let scratch = tempfile::tempdir().expect("tempdir");
-        let base = scratch.path().join("base.img");
-        std::fs::write(&base, b"the base image").expect("base image");
+        let base = held_image(scratch.path());
         let host = Arc::new(Scribbler::default());
         let (provider, commands) = wired_provider(&host, "n1", &scratch.path().join("1")).await;
 
@@ -690,8 +729,7 @@ mod tests {
     #[tokio::test]
     async fn a_host_without_networks_boots_its_machines_without_one() {
         let scratch = tempfile::tempdir().expect("tempdir");
-        let base = scratch.path().join("base.img");
-        std::fs::write(&base, b"the base image").expect("base image");
+        let base = held_image(scratch.path());
         let roots = scratch.path().join("1");
         let host = Arc::new(Scribbler {
             no_network: true,
@@ -710,8 +748,7 @@ mod tests {
     #[tokio::test]
     async fn a_machine_whose_network_is_refused_boots_without_one() {
         let scratch = tempfile::tempdir().expect("tempdir");
-        let base = scratch.path().join("base.img");
-        std::fs::write(&base, b"the base image").expect("base image");
+        let base = held_image(scratch.path());
         let host = Arc::new(Scribbler::default());
         host.refuses_networks
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -732,8 +769,7 @@ mod tests {
     #[tokio::test]
     async fn a_node_reaches_only_the_machines_its_process_started() {
         let scratch = tempfile::tempdir().expect("tempdir");
-        let base = scratch.path().join("base.img");
-        std::fs::write(&base, b"the base image").expect("base image");
+        let base = held_image(scratch.path());
         let roots = scratch.path().join("roots");
         let host = Arc::new(Scribbler::default());
         let provider = provider(&host, "n1", &roots).await;

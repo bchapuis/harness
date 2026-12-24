@@ -16,9 +16,11 @@ use entity::EntitySystem;
 use entity::facet::BlobId;
 
 use super::BootSpec;
+use super::ImageStatus;
 use super::MachineProvider;
 use super::ProviderError;
 use super::RunningMachine;
+use crate::ImageId;
 
 pub struct FakeProvider<S: EntitySystem> {
     system: S,
@@ -33,9 +35,12 @@ impl<S: EntitySystem> FakeProvider<S> {
 }
 
 impl<S: EntitySystem> MachineProvider for FakeProvider<S> {
-    /// Any name boots: the fake reads no image.
-    fn check_image(&self, _base_image: &str) -> Result<(), ProviderError> {
-        Ok(())
+    /// Any image boots: the fake reads none.
+    fn prepare_image(
+        &self,
+        _image: &ImageId,
+    ) -> BoxFuture<'static, Result<ImageStatus, ProviderError>> {
+        Box::pin(async { Ok(ImageStatus::Held) })
     }
 
     fn start(

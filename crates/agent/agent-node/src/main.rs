@@ -489,7 +489,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     .await?;
 
     let model = AnthropicModel::new(
-        Arc::new(http::OriginPost(agent_http::Origin::parse(&api_url)?)),
+        Arc::new(http::OriginPost(http_client::Origin::parse(&api_url)?)),
         api_key,
         TokioClock,
         Arc::new(OsEntropy),

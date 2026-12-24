@@ -19,6 +19,7 @@ host = ["dep:machine-host", "machine-host/workspace", "dep:machine-proto", "dep:
 actor.workspace = true
 entity.workspace = true
 serde = { workspace = true }
+blake3.workspace = true
 cap-std.workspace = true
 # The stamp of the relay's format.
 compatibility = { workspace = true, optional = true }

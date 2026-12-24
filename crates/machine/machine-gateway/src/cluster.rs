@@ -22,6 +22,7 @@ use entity::EntityId;
 use machine::Attach;
 use machine::Detach;
 use machine::Machine;
+use machine::MachineError;
 use machine::ReadGatewayPolicy;
 use machine::relay::Relays;
 use machine_gateway::ChannelBackend;
@@ -42,13 +43,19 @@ pub type GatewayMachine = Machine<TcpCluster>;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long an attach waits. It can boot the machine, which copies a root,
-/// waits up to 60 s for the guest, and pushes the workspace for up to 30 s.
+/// waits up to 60 s for the guest, and pushes the workspace for up to 30 s. An
+/// attach that finds the machine's node fetching its image waits as long again,
+/// before the boot.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The wait before a detach is asked again: the first, doubled up to the
 /// longest.
 const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_LONGEST: Duration = Duration::from_secs(30);
+
+/// The wait before an attach is asked again while the machine's node fetches
+/// its base image.
+const IMAGE_POLL: Duration = Duration::from_secs(1);
 
 /// How long a stopping gateway waits for its attachments to end, inside the
 /// 90 s a service manager commonly allows a stop.
@@ -321,8 +328,22 @@ impl MachineAuthority for ClusterGateway {
             key: Some(key),
         };
         let entity = ledger.machines.entity(machine.key());
+        // Asked again under the same id: the machine journaled nothing.
+        let fetched_by = tokio::time::Instant::now() + self.attach_timeout;
+        let attached = async {
+            loop {
+                let asked = entity
+                    .ask_timeout(attach.clone(), self.attach_timeout)
+                    .await;
+                let fetching = matches!(asked, Ok(Err(MachineError::ImageNotHeld)));
+                if !fetching || tokio::time::Instant::now() >= fetched_by {
+                    return asked;
+                }
+                tokio::time::sleep(IMAGE_POLL).await;
+            }
+        };
         let asked = tokio::select! {
-            asked = entity.ask_timeout(attach, self.attach_timeout) => asked,
+            asked = attached => asked,
             _ = stopping.wait_for(|stopping| *stopping) => {
                 return Err(refused("this gateway is stopping".to_string()));
             }

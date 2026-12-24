@@ -39,8 +39,10 @@ use entity::facet::Workspace;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::ImageId;
 use crate::egress::Cidr;
 use crate::provider::BootSpec;
+use crate::provider::ImageStatus;
 use crate::provider::MachineProvider;
 use crate::provider::RunningMachine;
 
@@ -70,6 +72,9 @@ impl Exclusions for WorkspaceCaches {
 pub enum MachineError {
     AlreadyProvisioned,
     NotProvisioned,
+    /// An attach that has to boot the machine, while its node still fetches
+    /// the base image. Nothing was journaled: ask again.
+    ImageNotHeld,
     Provider(String),
     /// A workspace file command while a machine runs: its guest owns
     /// `/workspace`, and the next pull would overwrite a host write.
@@ -85,6 +90,10 @@ impl std::fmt::Display for MachineError {
         match self {
             MachineError::AlreadyProvisioned => write!(f, "machine already provisioned"),
             MachineError::NotProvisioned => write!(f, "machine not provisioned"),
+            MachineError::ImageNotHeld => write!(
+                f,
+                "machine's base image is still being fetched to its node; try again later"
+            ),
             MachineError::Provider(e) => write!(f, "machine provider: {e}"),
             MachineError::Running => {
                 write!(
@@ -133,8 +142,8 @@ pub struct Attachment {
 pub struct MachineState {
     pub provisioned: bool,
     pub owner: String,
-    /// The image every boot starts from, as its node's provider names it.
-    pub base_image: String,
+    /// The image every boot starts from.
+    pub base_image: ImageId,
     /// Public keys by fingerprint.
     pub authorized_keys: BTreeMap<String, String>,
     /// The host-key seed: 32 bytes, an Ed25519 private key.
@@ -164,7 +173,7 @@ impl MachineState {
 pub enum MachineEvent {
     Provisioned {
         owner: String,
-        base_image: String,
+        base_image: ImageId,
         vcpus: u8,
         memory_mib: u32,
         checkpoint_nanos: u64,
@@ -181,6 +190,9 @@ pub enum MachineEvent {
     },
     EgressChanged {
         policy: EgressPolicy,
+    },
+    BaseImageChanged {
+        image: ImageId,
     },
     Attached {
         id: u64,
@@ -240,8 +252,13 @@ impl<S: EntitySystem> Machine<S> {
             }
             self.stop_running().await;
         }
+        // Not waited for: a fetch can outlast the session lease, which the
+        // alarm renews only between commands.
+        if self.prepare(&state.base_image).await? == ImageStatus::Fetching {
+            return Err(MachineError::ImageNotHeld);
+        }
         let spec = BootSpec {
-            base_image: state.base_image.clone(),
+            base_image: state.base_image,
             workspace: ctx.workspace().dir_path().map_err(workspace_err)?,
             vcpus: state.vcpus,
             memory_mib: state.memory_mib,
@@ -260,6 +277,11 @@ impl<S: EntitySystem> Machine<S> {
                 Err(MachineError::Provider(e.to_string()))
             }
         }
+    }
+
+    async fn prepare(&self, image: &ImageId) -> Result<ImageStatus, MachineError> {
+        let prepared = self.provider.prepare_image(image).await;
+        prepared.map_err(|e| MachineError::Provider(e.to_string()))
     }
 
     async fn stop_running(&mut self) {
@@ -447,6 +469,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
                 state.authorized_keys.remove(&fingerprint);
             }
             MachineEvent::EgressChanged { policy } => state.egress = policy,
+            MachineEvent::BaseImageChanged { image } => state.base_image = image,
             MachineEvent::Attached {
                 id,
                 principal,
@@ -472,6 +495,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
         r.accept::<AddKey>();
         r.accept::<RevokeKey>();
         r.accept::<SetEgress>();
+        r.accept::<SetBaseImage>();
         r.accept::<ReadGatewayPolicy>();
         r.accept::<ReadStatus>();
         r.accept::<WriteWorkspaceFile>();
@@ -482,7 +506,17 @@ impl<S: EntitySystem> Entity for Machine<S> {
 
     /// Death-watch every live attachment's holder. One that died while the
     /// machine was down is reported at once.
+    ///
+    /// The base image is asked for ahead of the attach that boots it, which
+    /// after a failover is likely the first on this node. That attach hears of
+    /// a fetch that fails, so nobody waits for this one.
     async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
+        if ctx.state().provisioned {
+            let prepared = self.provider.prepare_image(&ctx.state().base_image);
+            ctx.system().launch(Box::pin(async {
+                let _ = prepared.await;
+            }));
+        }
         for attachment in ctx.state().attachments.values() {
             ctx.watch(&attachment.gateway);
         }
@@ -552,9 +586,8 @@ impl<S: EntitySystem> EntityHandler<Terminated> for Machine<S> {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Provision {
     pub owner: String,
-    /// The image every boot starts from: a name the provider of each node
-    /// that can host the machine resolves, a path under the hosted one.
-    pub base_image: String,
+    /// The image every boot starts from, which the image store holds.
+    pub base_image: ImageId,
     pub vcpus: u8,
     pub memory_mib: u32,
     pub checkpoint: Duration,
@@ -584,10 +617,9 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
             Ok(intervals) => intervals,
             Err(e) => return Err(e),
         };
-        // Checked on this node only: a typo fails here, not at every boot.
-        if let Err(e) = self.provider.check_image(&msg.base_image) {
-            return Err(MachineError::Provider(e.to_string()));
-        }
+        // An image the store does not hold fails here, not at every boot. One
+        // being fetched will do: nothing boots yet.
+        self.prepare(&msg.base_image).await?;
         // Drawn from the system's randomness: secret in production, and
         // reproduced by a replayed simulation seed.
         let host_key_seed = (0..4)
@@ -748,6 +780,31 @@ impl<S: EntitySystem> EntityHandler<SetEgress> for Machine<S> {
     }
 }
 
+/// Change the image every boot starts from. A running machine keeps its root.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SetBaseImage {
+    pub image: ImageId,
+}
+
+impl Message for SetBaseImage {
+    type Reply = Result<(), MachineError>;
+    const MANIFEST: Manifest = Manifest::new("machine.SetBaseImage");
+}
+
+impl<S: EntitySystem> EntityHandler<SetBaseImage> for Machine<S> {
+    async fn handle(
+        &mut self,
+        msg: SetBaseImage,
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), MachineError> {
+        if !ctx.state().provisioned {
+            return Err(MachineError::NotProvisioned);
+        }
+        self.prepare(&msg.image).await?;
+        journal(ctx, MachineEvent::BaseImageChanged { image: msg.image }).await
+    }
+}
+
 /// What a gateway needs before it serves a connection (machine §5.1).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ReadGatewayPolicy;
@@ -790,7 +847,7 @@ pub struct ReadStatus;
 pub struct StatusReply {
     pub provisioned: bool,
     pub owner: String,
-    pub base_image: String,
+    pub base_image: ImageId,
     pub egress: EgressPolicy,
     /// Live attachments: id and principal.
     pub attachments: Vec<(u64, String)>,
@@ -819,7 +876,7 @@ impl<S: EntitySystem> EntityHandler<ReadStatus> for Machine<S> {
         StatusReply {
             provisioned: state.provisioned,
             owner: state.owner.clone(),
-            base_image: state.base_image.clone(),
+            base_image: state.base_image,
             egress: state.egress.clone(),
             attachments: attachments
                 .map(|(id, a)| (*id, a.principal.clone()))

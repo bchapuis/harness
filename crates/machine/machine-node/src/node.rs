@@ -28,6 +28,7 @@ use entity::EntityConfig;
 use entity::EntityId;
 use entity::EntityNode;
 use machine::EgressConfig;
+use machine::ImageConfig;
 use machine::MACHINE_TYPE;
 use machine::Machine;
 use machine::MachineProvider;
@@ -36,6 +37,8 @@ use machine::hosted;
 use machine::relay;
 use machine_host::HostError;
 use machine_host::MachineHost;
+
+use crate::images;
 
 pub type NodeMachine = Machine<TcpCluster>;
 
@@ -80,6 +83,11 @@ pub struct NodeConfig {
     /// Node `i`'s relay port is `relay_base + i - 1`.
     pub relay_base: u16,
     pub egress: Option<EgressConfig>,
+    /// Where the machines' base images come from: every mechanism but the fake
+    /// one needs it.
+    pub image_store: Option<String>,
+    /// What the images this node holds may take on disk.
+    pub image_cache_mib: u64,
 }
 
 impl Default for NodeConfig {
@@ -102,6 +110,8 @@ impl Default for NodeConfig {
             clients: BTreeMap::new(),
             relay_base: 7651,
             egress: None,
+            image_store: None,
+            image_cache_mib: 20 * 1024,
         }
     }
 }
@@ -141,6 +151,23 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
             &opts.runner_image,
         )),
     };
+    let store = match (&host, &opts.image_store) {
+        (None, None) => None,
+        (None, Some(_)) => {
+            return Err(
+                "--image-store does not apply to --mechanism fake, which boots no image"
+                    .to_string(),
+            );
+        }
+        (Some(_), None) => {
+            return Err(
+                "--image-store is required: the directory or the URL every node fetches \
+                 the machines' base images from"
+                    .to_string(),
+            );
+        }
+        (Some(_), Some(source)) => Some(images::open(source)?),
+    };
     // Bound before the node joins, and served once it has: an address in use or
     // a host that does not resolve must not take a node out of its cluster.
     let relay_port = relay_port(opts.relay_base, opts.id)?;
@@ -158,13 +185,19 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     let node = NodeId::new(opts.id);
     // Before the node joins, hosts an entity, or serves its relay: this stops
     // the machines an earlier process of this node left running.
-    let hosted_provider = match &host {
+    let hosted_provider = match host.as_ref().zip(store) {
         None => None,
-        Some(host) => {
+        Some((host, store)) => {
             let (host, egress) = (Arc::clone(host), opts.egress.clone());
             // By node, since nodes may share a data directory.
             let roots = opts.data.join("roots").join(node.to_string());
-            let made = hosted::HostedProvider::new(host, node.to_string(), roots, egress).await;
+            let images = ImageConfig {
+                store,
+                dir: opts.data.join("images").join(node.to_string()),
+                max_held_bytes: opts.image_cache_mib.saturating_mul(1024 * 1024),
+            };
+            let node = node.to_string();
+            let made = hosted::HostedProvider::new(host, node, roots, images, egress).await;
             Some(Arc::new(made.map_err(|e| e.to_string())?))
         }
     };
@@ -334,6 +367,29 @@ mod tests {
         assert_eq!(unused_egress(Some(&*microvm)), "");
         assert_eq!(unused_egress(Some(&*container)), unused);
         assert_eq!(unused_egress(None), unused);
+    }
+
+    /// A node that boots images says where from, before anything has started.
+    #[tokio::test]
+    async fn a_node_without_an_image_store_is_refused_unless_it_boots_no_image() {
+        let data = tempfile::tempdir().expect("tempdir");
+        for (mechanism, image_store, why) in [
+            (Mechanism::Container, None, "is required"),
+            (Mechanism::Fake, Some("images"), "does not apply"),
+            (Mechanism::Container, Some("s3://images"), "unsupported"),
+        ] {
+            let opts = NodeConfig {
+                id: 1,
+                data: data.path().join("node"),
+                mechanism: Some(mechanism),
+                image_store: image_store.map(str::to_string),
+                ..NodeConfig::default()
+            };
+            let failed = run(opts).await.expect_err("refused");
+            assert!(failed.contains("--image-store"), "{failed}");
+            assert!(failed.contains(why), "{failed}");
+        }
+        assert!(!data.path().join("node").exists(), "nothing was started");
     }
 
     /// Nothing else has started when it fails, so the error comes at once.

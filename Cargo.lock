@@ -173,17 +173,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent-http"
-version = "0.1.0"
-dependencies = [
- "rcgen",
- "rustls",
- "tokio",
- "tokio-rustls",
- "webpki-roots",
-]
-
-[[package]]
 name = "agent-node"
 version = "0.1.0"
 dependencies = [
@@ -192,9 +181,9 @@ dependencies = [
  "actor-runtime",
  "agent",
  "agent-anthropic",
- "agent-http",
  "agent-sandbox",
  "entity",
+ "http-client",
  "rustix 1.1.4",
  "tokio",
 ]
@@ -224,8 +213,8 @@ name = "agent-tui"
 version = "0.1.0"
 dependencies = [
  "agent-gateway",
- "agent-http",
  "crossterm",
+ "http-client",
  "ratatui",
  "serde_json",
  "tokio",
@@ -1624,6 +1613,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "http-client"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1926,6 +1926,7 @@ dependencies = [
  "actor",
  "actor-cluster",
  "actor-simulation",
+ "blake3",
  "cap-std",
  "compatibility",
  "entity",
@@ -1975,6 +1976,7 @@ dependencies = [
  "actor-cluster",
  "actor-runtime",
  "entity",
+ "http-client",
  "machine",
  "machine-gateway",
  "machine-host",

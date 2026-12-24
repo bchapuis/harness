@@ -35,14 +35,15 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | Workflow | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
 | Machine host | What runs a machine for either product: the microVM and container mechanisms, the mount that puts a directory in a machine as its home, and the wire to the guest | `machine-proto`, `machine-host` | [machine-host](machine-host-spec.md) |
 | Machine | Persistent machines: a lightweight VM whose home directory an entity keeps | `machine` | [machine](machine-spec.md) |
-| Agent | Agents: an entity with a run loop, tools on its files, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
+| Agent | Agents: an entity with a run loop, tools on its files, a model seam, and a sandbox seam | `agent`, `agent-anthropic` | [agent](agent-spec.md) |
 | | The programs an agent runs: execution tiers behind its sandbox seam, within a node's bound | `agent-sandbox` | [agent-sandbox](agent-sandbox-spec.md) |
 | Gateway | The HTTP/SSE gateway and bearer-token identity | `agent-gateway` | [agent-gateway](agent-gateway-spec.md) |
 | | The SSH gateway of a machine | `machine-gateway` | [machine-gateway](machine-gateway-spec.md) |
+| | The HTTP client that both nodes and the terminal client call other services with | `http-client` | its rustdoc |
 | | Binaries: the agent node, the agent gateway, the machine node, the machine gateway, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `machine-gateway`, `agent-tui` | [standalone-deployment](standalone-deployment.md), [machine-architecture](machine-architecture.md) |
 | Tools | The gate that holds these documents to the tree | `spec` | [README](README.md) |
 
-`compatibility` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client share the gateway layer: each gateway is a binary of its own that joins its product's cluster as a client ([agent-architecture](agent-architecture.md) §6, [machine-architecture](machine-architecture.md) §6), and the terminal client is a client of the agent gateway's wire. What runs inside a machine is built apart from the workspace, under `guest/`: `machine-guest`, against `machine-proto`, and one machine image, which both products boot. The QuickJS runner the agent's `Compute` tier runs is built apart too, under `wasm/`.
+`compatibility` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `http-client` depends on nothing and binaries of both products use it, so it sits in the gateway layer with them and in the substrate's group. The nodes and the terminal client share the gateway layer: each gateway is a binary of its own that joins its product's cluster as a client ([agent-architecture](agent-architecture.md) §6, [machine-architecture](machine-architecture.md) §6), and the terminal client is a client of the agent gateway's wire. What runs inside a machine is built apart from the workspace, under `guest/`: `machine-guest`, against `machine-proto`, and one machine image, which both products boot. The QuickJS runner the agent's `Compute` tier runs is built apart too, under `wasm/`.
 
 The figure of a product's crates is on its page, drawn from the tables of this one ([agent-architecture](agent-architecture.md) §5, [machine-architecture](machine-architecture.md) §5).
 
@@ -61,18 +62,18 @@ The crates are grouped as they are under `crates/`: the substrate first, then th
 | `actor-runtime` | `compatibility`, `wal`, `actor-serialization`, `actor`, `actor-cluster` | | |
 | `entity` | `compatibility`, `wal`, `actor-serialization`, `actor`, `actor-cluster`, `actor-simulation?` | | entity |
 | `workflow` | `actor-serialization`, `actor`, `actor-simulation?`, `entity` | | workflow |
+| `http-client` | | | gateway |
 | `machine-proto` | | machine | machine host |
 | `machine-host` | `machine-proto` | | |
 | `machine` | `compatibility?`, `actor`, `entity`, `machine-proto?`, `machine-host?` | | machine |
 | `machine-gateway` | `actor`, `actor-cluster`, `actor-runtime`, `entity`, `machine-proto`, `machine-host`, `machine` | | gateway |
-| `machine-node` | `actor`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine`, `machine-gateway` | | |
-| `agent-http` | | agent | agent |
-| `agent` | `actor`, `actor-simulation?`, `entity`, `workflow` | | |
+| `machine-node` | `actor`, `actor-cluster`, `actor-runtime`, `entity`, `http-client`, `machine-host`, `machine`, `machine-gateway` | | |
+| `agent` | `actor`, `actor-simulation?`, `entity`, `workflow` | agent | agent |
 | `agent-anthropic` | `agent` | | |
 | `agent-sandbox` | `machine-proto?`, `machine-host?`, `agent` | | |
 | `agent-gateway` | `actor`, `actor-cluster`, `actor-runtime`, `entity`, `agent` | | gateway |
-| `agent-node` | `actor`, `actor-cluster`, `actor-runtime`, `entity`, `agent-http`, `agent`, `agent-anthropic`, `agent-sandbox` | | |
-| `agent-tui` | `agent-http`, `agent-gateway` | | |
+| `agent-node` | `actor`, `actor-cluster`, `actor-runtime`, `entity`, `http-client`, `agent`, `agent-anthropic`, `agent-sandbox` | | |
+| `agent-tui` | `http-client`, `agent-gateway` | | |
 | `spec` | | tools | tools |
 
 Five edges are worth knowing before changing one:
@@ -121,6 +122,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | The guest wire | `machine-proto` | `machine-guest` under `guest/` | a machine provider, a gateway's channels, the agent's `Native` tier | boundary | machine-host §3.2 |
 | The mount | `machine-host` | the container mechanism, which shares the directory, and the microVM mechanism, which copies it | a machine provider, the agent's `Native` tier | boundary | machine-host §3.3 |
 | `MachineProvider`, `RunningMachine` | `machine` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
+| `ImageStore`, `ImageBytes` | `machine` | a directory, or a web server, in `machine-node` | the hosted binding's fetches | plug point | machine §3.6 |
 | The relay | `machine` | each `machine-node` | a gateway's channels | boundary | machine §3.5 |
 | `Model` | `agent` | `AnthropicModel` in `agent-anthropic` | the run loop | plug point | agent §3.1 |
 | `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-node` | `AnthropicModel` | plug point | agent §3.2 |

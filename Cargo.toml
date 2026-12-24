@@ -29,9 +29,9 @@ spec = { path = "crates/tools/spec", version = "0.1.0" }
 # Depends on nothing, so it can sit below `wal`.
 compatibility = { path = "crates/substrate/compatibility", version = "0.1.0" }
 wal = { path = "crates/substrate/wal", version = "0.1.0" }
-agent-http = { path = "crates/agent/agent-http", version = "0.1.0" }
 entity = { path = "crates/substrate/entity", version = "0.1.0" }
 workflow = { path = "crates/substrate/workflow", version = "0.1.0" }
+http-client = { path = "crates/substrate/http-client", version = "0.1.0" }
 machine-host = { path = "crates/machine/machine-host", version = "0.1.0" }
 machine = { path = "crates/machine/machine", version = "0.1.0" }
 # Also a path dependency of guest/machine-guest.
@@ -56,7 +56,8 @@ serde_json = "1"
 postcard = { version = "1", features = ["use-std"] }
 futures = "0.3"
 async-channel = "2"
-# Content-addressed blob ids (entity-storage §9). Every read hashes again to verify.
+# Content-addressed blob ids (entity-storage §9), hashed again on every read, and
+# image ids (machine §3.6).
 blake3 = "1"
 rusqlite = { version = "0.40.1", default-features = false, features = ["bundled", "hooks"] }
 rand = "0.8"

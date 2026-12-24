@@ -1,8 +1,10 @@
 //! The machine's lifecycle on one node, in simulation (machine §4, §6, §7).
 //! Crashes and partitions are `machine_sweep.rs`'s.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -30,6 +32,8 @@ use machine::Attach;
 use machine::BootSpec;
 use machine::Detach;
 use machine::EgressPolicy;
+use machine::ImageId;
+use machine::ImageStatus;
 use machine::ListWorkspace;
 use machine::Machine;
 use machine::MachineError;
@@ -42,6 +46,7 @@ use machine::ReadWorkspaceFile;
 use machine::RemoveWorkspacePath;
 use machine::RevokeKey;
 use machine::RunningMachine;
+use machine::SetBaseImage;
 use machine::SetEgress;
 use machine::WriteWorkspaceFile;
 use machine::fake::FakeProvider;
@@ -103,8 +108,11 @@ impl Scripted {
 struct ScriptedMachine(Script, PathBuf, bool);
 
 impl MachineProvider for Scripted {
-    fn check_image(&self, _base_image: &str) -> Result<(), ProviderError> {
-        Ok(())
+    fn prepare_image(
+        &self,
+        _image: &ImageId,
+    ) -> BoxFuture<'static, Result<ImageStatus, ProviderError>> {
+        Box::pin(async { Ok(ImageStatus::Held) })
     }
 
     fn start(
@@ -214,7 +222,7 @@ impl Rig {
     fn provision(&self) -> Provision {
         Provision {
             owner: "alice".into(),
-            base_image: "base.img".into(),
+            base_image: image("base"),
             vcpus: 1,
             memory_mib: 128,
             checkpoint: Duration::from_millis(100),
@@ -251,6 +259,10 @@ impl Rig {
     }
 }
 
+fn image(contents: &str) -> ImageId {
+    ImageId::of(contents.as_bytes()).expect("read")
+}
+
 fn read(path: &str) -> ReadWorkspaceFile {
     ReadWorkspaceFile { path: path.into() }
 }
@@ -275,7 +287,7 @@ fn attach_capture_detach_hibernate_reattach_round_trips() {
             .expect("ask")
             .expect("provision");
         let status = entity.ask(ReadStatus).await.expect("status");
-        assert_eq!(status.base_image, "base.img");
+        assert_eq!(status.base_image, image("base"));
         assert!(!status.running, "provisioning boots no machine");
         let empty = status
             .workspace_digest
@@ -787,4 +799,150 @@ fn find(dir: &std::path::Path, name: &str) -> PathBuf {
         }
     }
     panic!("no {name}");
+}
+
+/// A provider whose images are where the test puts them, over fake machines.
+struct Imaged {
+    fake: FakeProvider<SimSystem>,
+    held: Mutex<BTreeSet<ImageId>>,
+    /// In the store, and not held.
+    stored: Mutex<BTreeSet<ImageId>>,
+    asked: AtomicU64,
+    booted: Mutex<Vec<ImageId>>,
+}
+
+impl MachineProvider for Imaged {
+    fn prepare_image(
+        &self,
+        image: &ImageId,
+    ) -> BoxFuture<'static, Result<ImageStatus, ProviderError>> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let status = if self.held.lock().unwrap().contains(image) {
+            Ok(ImageStatus::Held)
+        } else if self.stored.lock().unwrap().contains(image) {
+            Ok(ImageStatus::Fetching)
+        } else {
+            Err(ProviderError("no such image".into()))
+        };
+        Box::pin(async move { status })
+    }
+
+    fn start(
+        &self,
+        spec: BootSpec,
+    ) -> BoxFuture<'static, Result<Arc<dyn RunningMachine>, ProviderError>> {
+        self.booted.lock().unwrap().push(spec.base_image);
+        self.fake.start(spec)
+    }
+}
+
+/// A rig over an [`Imaged`] provider that holds the image "base".
+fn imaged(seed: u64) -> (Rig, Arc<Imaged>) {
+    let mut made = None;
+    let rig = Rig::booting(seed, |system| {
+        let provider = Arc::new(Imaged {
+            fake: FakeProvider::new(system, Duration::from_millis(10)),
+            held: Mutex::new([image("base")].into()),
+            stored: Mutex::default(),
+            asked: AtomicU64::new(0),
+            booted: Mutex::default(),
+        });
+        made = Some(Arc::clone(&provider));
+        provider
+    });
+    (rig, made.expect("made"))
+}
+
+/// Machine §5.1: a fetch keeps the machine from no command, and journals
+/// nothing.
+#[test]
+fn an_attach_during_a_fetch_is_refused_until_the_image_is_held() {
+    let (rig, provider) = imaged(61);
+    let (mut provision, attach) = (rig.provision(), rig.attach());
+    provision.base_image = image("new");
+    let entity = rig.machines.entity("dev-box");
+    rig.sim.block_on(async move {
+        let refused = entity.ask(provision.clone()).await.expect("ask");
+        assert!(matches!(refused, Err(MachineError::Provider(e)) if e.contains("no such image")));
+        assert!(!entity.ask(ReadStatus).await.expect("status").provisioned);
+
+        provider.stored.lock().unwrap().insert(image("new"));
+        let provisioned = entity.ask(provision).await.expect("ask");
+        provisioned.expect("an image being fetched will do");
+        let refused = entity.ask(attach.clone()).await.expect("ask");
+        assert_eq!(refused, Err(MachineError::ImageNotHeld));
+        let status = entity.ask(ReadStatus).await.expect("status");
+        assert_eq!((status.attached, status.running), (0, false));
+
+        provider.held.lock().unwrap().insert(image("new"));
+        entity.ask(attach).await.expect("ask").expect("attach");
+        assert_eq!(*provider.booted.lock().unwrap(), [image("new")]);
+    });
+}
+
+/// Machine §4: a new base image is the next boot's.
+#[test]
+fn a_machine_boots_its_new_base_image_after_the_running_machine_stops() {
+    let (rig, provider) = imaged(67);
+    let (provision, attach) = (rig.provision(), rig.attach());
+    let entity = rig.machines.entity("dev-box");
+    let system = rig.system.clone();
+    rig.sim.block_on(async move {
+        let set = |contents| SetBaseImage {
+            image: image(contents),
+        };
+        let early = entity.ask(set("base")).await.expect("ask");
+        assert_eq!(early, Err(MachineError::NotProvisioned));
+        entity
+            .ask(provision)
+            .await
+            .expect("ask")
+            .expect("provision");
+        entity
+            .ask(attach.clone())
+            .await
+            .expect("ask")
+            .expect("attach");
+
+        let refused = entity.ask(set("missing")).await.expect("ask");
+        assert!(matches!(refused, Err(MachineError::Provider(_))));
+        provider.held.lock().unwrap().insert(image("new"));
+        entity.ask(set("new")).await.expect("ask").expect("set");
+        let status = entity.ask(ReadStatus).await.expect("status");
+        assert_eq!((status.base_image, status.running), (image("new"), true));
+        assert_eq!(*provider.booted.lock().unwrap(), [image("base")]);
+
+        entity.ask(Detach { attachment: 1 }).await.expect("detach");
+        system.sleep(Duration::from_millis(50)).await;
+        entity.ask(attach).await.expect("ask").expect("attach");
+        let booted = [image("base"), image("new")];
+        assert_eq!(*provider.booted.lock().unwrap(), booted);
+    });
+}
+
+/// Machine §7: the image is asked for before the attach that needs it, and
+/// the activation does not depend on the answer.
+#[test]
+fn an_activation_asks_for_the_base_image_and_boots_nothing() {
+    let (rig, provider) = imaged(71);
+    let provision = rig.provision();
+    let entity = rig.machines.entity("dev-box");
+    rig.sim.block_on(async move {
+        entity
+            .ask(provision)
+            .await
+            .expect("ask")
+            .expect("provision");
+    });
+    assert!(rig.hibernates());
+
+    provider.held.lock().unwrap().clear();
+    let asked = provider.asked.load(Ordering::Relaxed);
+    let entity = rig.machines.entity("dev-box");
+    rig.sim.block_on(async move {
+        assert!(entity.ask(ReadStatus).await.expect("status").provisioned);
+    });
+    rig.sim.run();
+    assert_eq!(provider.asked.load(Ordering::Relaxed), asked + 1);
+    assert!(provider.booted.lock().unwrap().is_empty());
 }

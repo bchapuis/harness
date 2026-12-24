@@ -13,11 +13,13 @@
 // Only the hosted provider installs egress, but its ruleset tests always run.
 #[cfg_attr(not(feature = "host"), allow(dead_code))]
 mod egress;
+mod image;
 mod machine;
 mod provider;
 
 pub use egress::Cidr;
 pub use egress::EgressConfig;
+pub use image::ImageId;
 pub use machine::AddKey;
 pub use machine::Attach;
 pub use machine::Attachment;
@@ -38,12 +40,20 @@ pub use machine::ReadStatus;
 pub use machine::ReadWorkspaceFile;
 pub use machine::RemoveWorkspacePath;
 pub use machine::RevokeKey;
+pub use machine::SetBaseImage;
 pub use machine::SetEgress;
 pub use machine::StatusReply;
 pub use machine::WorkspaceCaches;
 pub use machine::WorkspaceFileInfo;
 pub use machine::WriteWorkspaceFile;
 pub use provider::BootSpec;
+#[cfg(feature = "host")]
+pub use provider::ImageBytes;
+#[cfg(feature = "host")]
+pub use provider::ImageConfig;
+pub use provider::ImageStatus;
+#[cfg(feature = "host")]
+pub use provider::ImageStore;
 pub use provider::MachineProvider;
 pub use provider::ProviderError;
 pub use provider::RunningMachine;

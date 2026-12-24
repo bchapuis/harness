@@ -14,6 +14,7 @@ use machine::MachineError;
 use machine::Provision;
 use machine::ReadStatus;
 use machine::RevokeKey;
+use machine::SetBaseImage;
 use machine::SetEgress;
 use machine::StatusReply;
 use serde::Deserialize;
@@ -57,6 +58,7 @@ pub enum Command {
     AddKey(AddKey),
     RevokeKey(RevokeKey),
     SetEgress(SetEgress),
+    SetBaseImage(SetBaseImage),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,6 +121,7 @@ async fn dispatch(request: AdminRequest, machines: &Entities<NodeMachine>) -> Ad
         Command::AddKey(key) => entity.ask_timeout(key, TIMEOUT).await,
         Command::RevokeKey(key) => entity.ask_timeout(key, TIMEOUT).await,
         Command::SetEgress(egress) => entity.ask_timeout(egress, TIMEOUT).await,
+        Command::SetBaseImage(image) => entity.ask_timeout(image, TIMEOUT).await,
         Command::ReadStatus => {
             return match entity.ask_timeout(ReadStatus, TIMEOUT).await {
                 Ok(status) => AdminReply::Status(Box::new(status)),

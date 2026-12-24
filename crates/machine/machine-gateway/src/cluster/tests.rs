@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU16;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -21,6 +22,8 @@ use entity::EntityConfig;
 use entity::EntityExt;
 use entity::EntityNode;
 use machine::BootSpec;
+use machine::ImageId;
+use machine::ImageStatus;
 use machine::MACHINE_TYPE;
 use machine::MachineProvider;
 use machine::ProviderError;
@@ -33,11 +36,13 @@ use tokio::sync::Semaphore;
 use super::*;
 
 /// Boots a fake machine, and pulls its workspace, once the test lets it. The
-/// machine answers no command while it waits for either.
+/// machine answers no command while it waits for either. Its image is being
+/// fetched for as long as the test says so.
 struct HeldProvider {
     fake: FakeProvider<TcpCluster>,
     boots: Arc<Semaphore>,
     pulls: Arc<Semaphore>,
+    fetching: Arc<AtomicBool>,
 }
 
 struct HeldMachine {
@@ -63,8 +68,15 @@ impl RunningMachine for HeldMachine {
 }
 
 impl MachineProvider for HeldProvider {
-    fn check_image(&self, base_image: &str) -> Result<(), ProviderError> {
-        self.fake.check_image(base_image)
+    fn prepare_image(
+        &self,
+        _image: &ImageId,
+    ) -> actor::BoxFuture<'static, Result<ImageStatus, ProviderError>> {
+        let status = match self.fetching.load(Ordering::Relaxed) {
+            true => ImageStatus::Fetching,
+            false => ImageStatus::Held,
+        };
+        Box::pin(async move { Ok(status) })
     }
 
     fn start(
@@ -109,6 +121,7 @@ struct Rig {
     _data: tempfile::TempDir,
     boots: Arc<Semaphore>,
     pulls: Arc<Semaphore>,
+    fetching: Arc<AtomicBool>,
     machines: Entities<GatewayMachine>,
     gateway: Arc<ClusterGateway>,
 }
@@ -119,6 +132,7 @@ async fn node(
     port_base: u16,
     boots: &Arc<Semaphore>,
     pulls: &Arc<Semaphore>,
+    fetching: &Arc<AtomicBool>,
 ) -> Entities<GatewayMachine> {
     let raft_dir = data.join("raft");
     let membership: Membership = Box::new(move |roster| {
@@ -140,6 +154,7 @@ async fn node(
         fake: FakeProvider::new(system.clone(), Duration::from_millis(50)),
         boots: Arc::clone(boots),
         pulls: Arc::clone(pulls),
+        fetching: Arc::clone(fetching),
     });
     let config = EntityConfig {
         shards: 1,
@@ -157,7 +172,7 @@ async fn node(
 async fn provision(machines: &Entities<GatewayMachine>, name: &str) {
     let provision = Provision {
         owner: "alice".into(),
-        base_image: "base.img".into(),
+        base_image: ImageId::default(),
         vcpus: 1,
         memory_mib: 128,
         checkpoint: Duration::from_millis(200),
@@ -176,7 +191,8 @@ impl Rig {
         let port_base = two_ports();
         let boots = Arc::new(Semaphore::new(boots));
         let pulls = Arc::new(Semaphore::new(1));
-        let machines = node(data.path(), port_base, &boots, &pulls).await;
+        let fetching = Arc::new(AtomicBool::new(false));
+        let machines = node(data.path(), port_base, &boots, &pulls, &fetching).await;
         provision(&machines, "dev-box").await;
 
         let observes = Box::new(|_: &[NodeId]| MembershipMode::Static { detector: None });
@@ -192,6 +208,7 @@ impl Rig {
             _data: data,
             boots,
             pulls,
+            fetching,
             machines,
             gateway: Arc::new(gateway),
         }
@@ -351,4 +368,25 @@ async fn a_gateway_gone_before_the_boot_ends_leaves_no_attachment() {
     rig.gateway.system.stop();
     rig.boots.add_permits(2);
     rig.emptied().await;
+}
+
+/// Machine-gateway §3.1: a client waits out a fetch, and hears of one that
+/// takes too long.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attach_waits_for_the_image_and_says_when_it_gave_up() {
+    let rig = Rig::new(2, Duration::from_secs(4)).await;
+    rig.fetching.store(true, Ordering::Relaxed);
+    let refused = rig.gateway.attach(&dev_box(), "alice").await;
+    let refused = refused.expect_err("the fetch outlasts the attach").0;
+    assert!(refused.contains("still being fetched"), "{refused}");
+    assert_eq!(rig.attachments("dev-box").await, (0, 0));
+    assert!(rig.gateway.ledger.held().is_empty(), "nothing to end");
+
+    let gateway = Arc::clone(&rig.gateway);
+    let attach = tokio::spawn(async move { gateway.attach(&dev_box(), "alice").await });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!attach.is_finished(), "the client waits");
+    rig.fetching.store(false, Ordering::Relaxed);
+    attach.await.expect("no panic").expect("attached");
+    assert_eq!(rig.attachments("dev-box").await, (1, 1));
 }

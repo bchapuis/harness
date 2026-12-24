@@ -1,4 +1,4 @@
-//! The node's model socket: `HttpPost` over `agent-http`, one connection per
+//! The node's model socket: `HttpPost` over `http-client`, one connection per
 //! request. Retries and the error taxonomy live above the seam, so every
 //! failure here is an `HttpError`.
 
@@ -8,7 +8,7 @@ use actor::BoxFuture;
 use agent_anthropic::HttpError;
 use agent_anthropic::HttpPost;
 use agent_anthropic::HttpResponse;
-use agent_http::Origin;
+use http_client::Origin;
 
 /// Bound on one request, connect to last byte. Generous: a large completion
 /// can take minutes.

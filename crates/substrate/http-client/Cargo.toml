@@ -1,5 +1,5 @@
 [package]
-name = "agent-http"
+name = "http-client"
 description = "A hand-rolled HTTP/1.1 client: one request per connection over TCP or TLS (rustls, webpki roots), the response read whole or chunk by chunk"
 version.workspace = true
 edition.workspace = true

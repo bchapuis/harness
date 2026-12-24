@@ -1,10 +1,10 @@
 //! A hand-rolled HTTP/1.1 client: one request per connection, the response
 //! read whole or chunk by chunk.
 //!
-//! Its two callers are the terminal client's gateway connection and the node's
-//! model socket. Everything above the framing (paths, auth, retries, SSE) is
-//! theirs. Deliberate limitations: no connection reuse, no redirects, and no
-//! trailers.
+//! Its callers are the terminal client's gateway connection, the agent node's
+//! model socket, and the machine node's image store. Everything above the
+//! framing (paths, auth, retries, SSE) is theirs. Deliberate limitations: no
+//! connection reuse, no redirects, and no trailers.
 
 use std::sync::Arc;
 

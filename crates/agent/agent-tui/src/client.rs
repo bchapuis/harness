@@ -11,7 +11,7 @@ use agent_gateway::wire::RunOutcome;
 use agent_gateway::wire::Seq;
 use agent_gateway::wire::StreamEvent;
 use agent_gateway::wire::TurnId;
-use agent_http::Origin;
+use http_client::Origin;
 
 /// What a streamed run yields before its outcome (agent-gateway §7.2).
 pub enum StreamUpdate {

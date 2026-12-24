@@ -14,6 +14,7 @@ A persistent machine is a name-addressed machine, a lightweight VM that a person
 - **A durable root:** every boot starts from the base image, and what a guest writes outside its workspace lasts until the machine stops (§6).
 - **Per-keystroke durability:** the workspace is durable to the last capture (§6).
 - **Live process migration:** a migration or crash reboots the machine from its base image, with its workspace as last captured (§7).
+- **Storing images:** the cluster replicates no base image. A store outside it holds them (§3.6).
 - **New consensus or isolation:** durability and the fence are the entity layer's, confinement the mechanism's (machine-host §2).
 - **Network for the agent sandbox:** the persistent machine's network seam is outside the sandbox's tier model (the [agent-sandbox spec](agent-sandbox-spec.md)) and grants it nothing.
 
@@ -22,7 +23,8 @@ A persistent machine is a name-addressed machine, a lightweight VM that a person
 Each class conforms by meeting:
 
 - *Persistent machine:* §4, §6, §7, its side of §3.1 and §5.1, and the deterministic profile (actor §10); with its node's provider and gateways it upholds M1–M6, and its facets meet F1–F4 (entity-facets §7).
-- *Provider:* §5.2 and its side of §3.1.
+- *Provider:* §5.2 and its side of §3.1 and §3.6.
+- *Image store*, and the *deployment* that fills it: their sides of §3.6.
 - *Mechanism:* machine-host §1.2, and the kill obligation of §3.2.
 - *Machine image*, with `machine-guest`: machine-host §1.2.
 - *Relay*, a node's side: §3.5.
@@ -47,7 +49,8 @@ On the Machine's build ladder ([machine-architecture](machine-architecture.md) �
 The terms:
 
 - **Persistent machine:** a machine whose home directory is an entity's workspace: an entity of type `machine.Machine` keyed by its name, with two facets, workspace for the home (entity-facets §5.1) and alarm (entity-facets §5.4). Its registered names keep the shorter word: the `machine.Machine` entity type and the `machine.*` commands, like the `entity.*` and `workflow.*` names of the layers below.
-- **Base image** and **root:** the image a machine boots from, which the owner supplies and which ships `machine-guest`; and the machine's own copy of it, which the guest writes and which is discarded when the machine stops. A persistent machine journals its base image's name, and a node boots it only if it holds an image under that name.
+- **Base image** and **root:** the image a machine boots from, which the owner supplies and which ships `machine-guest`; and the machine's own copy of it, which the guest writes and which is discarded when the machine stops. An image is named by its **image id**, the BLAKE3 digest of its bytes. A persistent machine journals its base image's id, so every node boots it from the same bytes until `machine.SetBaseImage` names others (§4).
+- **Image store:** the store outside the cluster that keeps a deployment's base images, each under its id (§3.6). A node **holds** an image once it has a verified copy of its own.
 - **Workspace:** the tree the guest sees at `/workspace`, the home directory of its processes (machine-host §3.2), durable only in the workspace facet. Its captures skip the directories named `node_modules`, `target`, `.venv`, `__pycache__`, `dist`, and `build`, and keep a repository's `.git` (entity-facets §2).
 - **Machine:** the live VM running on its root, with a **sizing** (vCPU count and memory); its **guest** is what runs inside it (machine-host §2). The machine and a client's connection are disposable: stopping either loses no committed file.
 - **`machine-guest`:** the process inside the guest that answers the host (machine-host §3.2).
@@ -71,7 +74,7 @@ A plug point between the persistent machine (caller) and a node's provider (impl
 
 ```rust
 pub trait MachineProvider: Send + Sync + 'static {
-    fn check_image(&self, base_image: &str) -> Result<(), ProviderError>;
+    async fn prepare_image(&self, image: &ImageId) -> Result<ImageStatus, ProviderError>;
     async fn start(&self, spec: BootSpec) -> Result<Arc<dyn RunningMachine>, ProviderError>;
 }
 
@@ -82,11 +85,13 @@ pub trait RunningMachine: Send + Sync + 'static {
 }
 ```
 
-`BootSpec` carries the base image's name, the workspace facet's directory, the persistent machine's name, and its journaled sizing and egress policy.
+`BootSpec` carries the base image's id, the workspace facet's directory, the persistent machine's name, and its journaled sizing and egress policy.
 
 The provider's side:
 
-- `check_image` MUST fail for a base image its node cannot boot.
+- `prepare_image` MUST answer `Held` for an image its node holds. For another it MUST see that a fetch from the image store is under way (§3.6), starting one if none is, and answer `Fetching`.
+- `prepare_image` MUST answer in bounded time, and MUST NOT wait for the image's bytes. It MUST fail, with the reason, for an image its node cannot boot, and when the image store does not hold the image or does not answer. A fetch that failed MUST fail the next `prepare_image` for its image, and the one after that starts another.
+- `start` MUST fail for an image its node does not hold, and MUST NOT fetch it.
 - `start` MUST run the machine on a root that holds the base image's contents and that no earlier machine wrote. It MUST NOT write the base image, and the root MUST NOT outlive the machine (§6).
 - `start` MUST realize the egress policy as §5.2 requires.
 - `start` MUST mount the directory as the machine's workspace (machine-host §3.3), and MUST resolve only once the guest's workspace holds the directory's contents. If it cannot, it MUST stop the machine and fail.
@@ -136,20 +141,53 @@ The opener's side:
 
 - It MUST take absent as leave to ask another node, and MUST fail once every node has answered absent, refused, or nothing.
 
+### 3.6 The image store: `ImageStore`, `ImageBytes`
+
+A plug point between a node's provider (caller) and a deployment's store of base images (implementer). The store is outside the cluster, and every node that can host a machine reads the same one.
+
+```rust
+pub trait ImageStore: Send + Sync + 'static {
+    async fn open(&self, image: &ImageId) -> Result<Box<dyn ImageBytes>, ProviderError>;
+}
+
+pub trait ImageBytes: Send + 'static {
+    async fn next(&mut self) -> Result<Option<Vec<u8>>, ProviderError>;
+}
+```
+
+The store's side:
+
+- `open` MUST yield the image's bytes from the first one, and MUST fail for an image the store does not hold. It MUST do either in bounded time.
+- `next` yields the bytes in order, a piece at a time, and nothing after the last. It MUST fail for an image cut short.
+
+The provider's side:
+
+- It MUST verify a fetched image against its id before its node holds it, and MUST discard bytes that do not match. A copy that a stopped node left unfinished is not held.
+- It MUST bound the size of an image it accepts, and the time a fetch goes on without receiving a byte.
+- It MUST run at most one fetch of an image at a time, however many persistent machines ask for it. A fetch belongs to the node, and MUST outlive the activation that asked for it.
+- It MUST NOT need the store for an image its node holds. A store out of reach so stops only the boots of images that a node has yet to fetch.
+- It SHOULD bound the images its node holds, and MAY drop any that no root is being copied from.
+
+The deployment's side:
+
+- It MUST put an image in the store, under its id, before a command names it.
+- It MUST keep the image for as long as a persistent machine names it. A persistent machine whose image is gone keeps its workspace, and boots again once `machine.SetBaseImage` names an image the store holds.
+
 ## 4. State and commands
 
 A persistent machine accepts these commands from the network (entity §5.2): gateways use the three of §3.4, operator tools the rest.
 
 | Command | Takes | Effect |
 |---|---|---|
-| `machine.Provision` | owner, base image, sizing, checkpoint and lease intervals, authorized keys | journals `Provisioned` |
+| `machine.Provision` | owner, base image's id, sizing, checkpoint and lease intervals, authorized keys | journals `Provisioned` |
 | `machine.Attach` | attachment id, principal, gateway member | journals `Attached` unless the attachment is live (§5.1) |
 | `machine.Detach` | attachment id | journals `Detached` with reason `Closed` if the attachment is live |
 | `machine.ReadGatewayPolicy` | nothing | replies the host-key seed and the authorized key set |
 | `machine.AddKey` | fingerprint, public key | journals `KeyAdded` |
 | `machine.RevokeKey` | fingerprint | journals `KeyRevoked` |
 | `machine.SetEgress` | egress policy | journals `EgressChanged` (§5.2) |
-| `machine.ReadStatus` | nothing | replies the owner, base image, egress policy, live attachments, the counts of attachments and captures so far, the committed workspace's size and digest, and whether it is provisioned and a machine runs |
+| `machine.SetBaseImage` | image id | journals `BaseImageChanged` |
+| `machine.ReadStatus` | nothing | replies the owner, base image's id, egress policy, live attachments, the counts of attachments and captures so far, the committed workspace's size and digest, and whether it is provisioned and a machine runs |
 | `machine.WriteWorkspaceFile` | path, bytes | writes a workspace file |
 | `machine.ReadWorkspaceFile` | path | replies a workspace file's bytes |
 | `machine.ListWorkspace` | path, empty for the root | replies one directory level: name, length, and kind |
@@ -162,11 +200,13 @@ Every command but `machine.Detach` and `machine.ReadStatus` can answer an error 
 | `NotProvisioned` | until a provisioning commits, by every such command but `machine.Provision` |
 | `AlreadyProvisioned` | to a second provisioning |
 | `Running` | to a workspace file command while a machine runs |
+| `ImageNotHeld` | to an attach that has to boot the machine while its node still fetches the base image (§5.1) |
 | `Provider`, `Workspace` | with a message, when the provider or a workspace file operation fails |
 | `Invalid` | with a message, to a provisioning whose checkpoint or lease interval is zero, and to an attach whose id is live for another principal or gateway member |
 
-- **State is metadata:** a persistent machine's state holds its owner, base image's name, authorized key set, host-key seed, egress policy, sizing, checkpoint and lease intervals, live attachments, and the counts of attachments and captures, never workspace bytes.
-- **Provisioning:** `machine.Provision` checks the base image with its node's provider (§3.1) and journals `Provisioned` with the image's name and a fresh host-key seed. The seed MUST be drawn from the actor system's randomness (actor §10.1).
+- **State is metadata:** a persistent machine's state holds its owner, base image's id, authorized key set, host-key seed, egress policy, sizing, checkpoint and lease intervals, live attachments, and the counts of attachments and captures, never workspace bytes.
+- **Provisioning:** `machine.Provision` prepares the base image with its node's provider (§3.1). Once the image is held or being fetched, it journals `Provisioned` with the image's id and a fresh host-key seed. The seed MUST be drawn from the actor system's randomness (actor §10.1).
+- **Changing the base image:** `machine.SetBaseImage` prepares the image as a provisioning does, and applies at the machine's next boot. A running machine keeps its root.
 - **Access policy:** a key revocation takes effect at the next authentication (§5.1) and does not end a live connection.
 - **Workspace file commands:** the four act on the workspace facet's directory and need no machine; a running machine owns `/workspace`. A write or removal commits its delta in the command's batch (entity-facets §5.1). One that fails after it changed the directory leaves writes no capture has staged (§7). A read or a write MUST refuse a path that is there and is not a regular file, since opening a named pipe waits for its other end. A command's path MUST be confined to the workspace by capability handle (machine-host §3.3). One command carries at most `MAX_WORKSPACE_FILE_BYTES` bytes either way.
 
@@ -177,6 +217,7 @@ Every command but `machine.Detach` and `machine.ReadStatus` can answer an error 
 The gateway, how it authenticates a client, and how it bridges channels are specified by the [machine gateway spec](machine-gateway-spec.md). The persistent machine's side:
 
 - **Attachments:** `machine.Attach` MUST journal `Attached` (id, principal, gateway member, time), boot the machine if none runs, and start the capture cadence (§6). The gateway chooses the id, so that it can end an attachment whose reply it never got. An attach whose id is live for the same principal and gateway member MUST succeed and journal nothing.
+- **An image not held:** an attach that has to boot the machine MUST prepare its base image first (§3.1). While the image is being fetched the attach MUST answer `ImageNotHeld` at once, and MUST journal nothing. A fetch, however long, so holds up no other command and no session lease (§7).
 - **Holder liveness:** the persistent machine MUST death-watch the gateway member of every live attachment (actor §9) and journal `Detached` with reason `GatewayLost` for one that terminates without detaching. A member whose process stops is reported terminated only once its node is declared down or joins again (actor-cluster §5.4), so a gateway ends its own attachments when it stops.
 - **Host-key material** MUST stay inside the cluster's trust boundary, never reaching the guest; only `machine.ReadGatewayPolicy` returns it.
 
@@ -202,12 +243,12 @@ A persistent machine's workspace is durable to its last committed capture, and n
 
 ## 7. Lifecycle and failure
 
-- **Activation:** activating a persistent machine MUST NOT boot a machine.
+- **Activation:** activating a persistent machine MUST NOT boot a machine. It SHOULD prepare the base image (§3.1), so that an attach after a failover finds it held, and MUST NOT wait for it.
 - **Hibernation:** the persistent machine MUST refuse idle hibernation while an attachment is live or a machine runs, since a guest can hold writes that no pull has brought to the directory. A write in the directory that no capture has committed holds it resident as well (entity-facets §5.1). A boot that fails can leave such writes under a shared mount, and so can a workspace file command that fails.
 - **Deactivation:** every end of an activation MUST stop the machine.
 - **The session lease:** while attached, the activation MUST commit a fenced append at least once per lease interval, or once per capture where a capture takes longer: the alarm that appends is the one that captures (§6). Any outcome but a contiguous commit ends the activation (entity §6).
 - **The deposed side:** a deposed activation MUST stop its machine and sever its attachments within the lease interval plus one bounded capture and the quorum timeout (entity-storage §10; M5). Until then its machine can run beside the new leader's, unable to commit, and its workspace directory is discarded (E20).
-- **Crash and failover:** the new leader boots the base image on the next attach, with the workspace as last captured (entity-storage §5, E14); later writes are lost and the connection dropped, and the workspace never forks or corrupts (entity-storage §10, E11).
+- **Crash and failover:** the new leader boots the base image on the next attach that finds it held (§5.1), with the workspace as last captured (entity-storage §5, E14); later writes are lost and the connection dropped, and the workspace never forks or corrupts (entity-storage §10, E11).
 - **Planned migration:** a cooperative handoff (entity-storage §5.2) is a forced step-down, which stages nothing (entity-facets §3.2): lossless for a persistent machine already captured, M3's window for an attached persistent machine with uncaptured writes.
 - **Routing:** any gateway serves a connection, and its channels reach the guest through the relay of the node that runs the machine (§3.5, §5.1). A leadership change severs the connection and never moves it; the client reconnects, to any gateway.
 - **Reporting loss:** a severed connection MUST reach the client as a disconnect, and a channel whose guest end vanished as exit status 255, never as a hang (the [agent-sandbox spec](agent-sandbox-spec.md)).
@@ -217,9 +258,10 @@ A persistent machine's workspace is durable to its last committed capture, and n
 | Name | Value |
 |---|---|
 | Entity type | `machine.Machine` |
-| Command manifests | the twelve of §4 |
-| Command errors | the six of §4 |
-| Journal events | `Provisioned`, `KeyAdded`, `KeyRevoked`, `EgressChanged`, `Attached`, `Detached` (reason `Closed` or `GatewayLost`), `WorkspaceCaptured`, `WorkspaceCaptureSkipped` |
+| Command manifests | the thirteen of §4 |
+| Command errors | the seven of §4 |
+| Journal events | `Provisioned`, `KeyAdded`, `KeyRevoked`, `EgressChanged`, `BaseImageChanged`, `Attached`, `Detached` (reason `Closed` or `GatewayLost`), `WorkspaceCaptured`, `WorkspaceCaptureSkipped` |
+| Image id | the BLAKE3 digest of the image's bytes, written as 64 lowercase hexadecimal digits |
 | Workspace file cap | `MAX_WORKSPACE_FILE_BYTES`, 1 MiB (1,048,576 bytes) |
 | Guest wire | the machine host's (machine-host §5) |
 | Relay format | `machine.relay`, version 1 (§3.5) |
@@ -240,6 +282,7 @@ These add to E1–E22 and F1–F4.
 ## 10. Security considerations
 
 - **Untrusted guests:** the base image and `machine-guest` are the owner's code. A compromise of a root ends when its machine stops; one written into the workspace, a shell startup file for one, returns at every boot. The host defends as machine-host §3.2 requires. The shared-kernel grade is a development mechanism, not a boundary for untrusted guests (machine-host §2).
+- **The image store** is trusted to keep images, and not for what it returns: a node boots no bytes that fail their image id (§3.6). Whoever can delete from it can keep a machine from booting on a node that does not hold its image. An image SHOULD hold no secret: every guest that boots it can read it, and so can whoever the store answers.
 - **Gateways** are cluster members inside the cluster's trust boundary, as the agent gateway is ([agent gateway](agent-gateway-spec.md)): they read the host-key seed and journal attachments, and clients reach them only over SSH (§5.1, M4).
 - **The relay** is as trusted as the cluster's plaintext transport (actor-cluster §10): the secret that opens it crosses it in the clear, and so does every session byte between a gateway and a node. Both belong on a network the operator controls (§3.5).
 - **No caller identity on commands:** the entity layer consults no authorizer (entity §11), so any cluster member that can address a persistent machine can provision it, change its keys or egress policy, or read its host-key seed; the cluster's transport security and authorizer (actor-cluster §3.6) bound who that is. A node's admin socket, which operator tools use, issues commands as the node itself and asks for no credentials, so it MUST be opt-in and belongs on loopback: whoever reaches it commands every persistent machine.

@@ -15,8 +15,15 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use actor::BoxFuture;
 use machine::BootSpec;
+use machine::ImageBytes;
+use machine::ImageConfig;
+use machine::ImageId;
+use machine::ImageStatus;
+use machine::ImageStore;
 use machine::MachineProvider;
+use machine::ProviderError;
 use machine::hosted;
 use machine_host::Grade;
 use machine_host::MachineHost;
@@ -70,12 +77,42 @@ async fn sh(provider: &hosted::HostedProvider, machine: &entity::EntityId, scrip
     }
 }
 
+/// The one image, read whole.
+struct OneImage(PathBuf);
+
+struct Whole(Option<Vec<u8>>);
+
+impl ImageStore for OneImage {
+    fn open<'a>(
+        &'a self,
+        _image: &'a ImageId,
+    ) -> BoxFuture<'a, Result<Box<dyn ImageBytes>, ProviderError>> {
+        Box::pin(async {
+            let bytes = std::fs::read(&self.0)?;
+            Ok(Box::new(Whole(Some(bytes))) as Box<dyn ImageBytes>)
+        })
+    }
+}
+
+impl ImageBytes for Whole {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, ProviderError>> {
+        let bytes = self.0.take();
+        Box::pin(async { Ok(bytes) })
+    }
+}
+
 /// Everything the entity drives through the provider seam, and the mount as
 /// the guest sees it.
 async fn round_trip(host: Arc<dyn MachineHost>, assets: &Path, name: &str) {
     let scratch = tempfile::tempdir().expect("tempdir");
-    let base_image = assets.join("machine.ext4");
-    let before = std::fs::metadata(&base_image).expect("base image");
+    let source = assets.join("machine.ext4");
+    let base_image = ImageId::of(std::fs::File::open(&source).expect("base image"));
+    let base_image = base_image.expect("read");
+    let images = ImageConfig {
+        store: Arc::new(OneImage(source)),
+        dir: scratch.path().join("images"),
+        max_held_bytes: u64::MAX,
+    };
     let roots = scratch.path().join("roots");
 
     let shared = host.grade() == Grade::SharedKernel;
@@ -83,13 +120,16 @@ async fn round_trip(host: Arc<dyn MachineHost>, assets: &Path, name: &str) {
     std::fs::create_dir(&workspace).expect("workspace dir");
     std::fs::write(workspace.join("hello.txt"), b"through the guest").expect("seed");
 
-    let provider = hosted::HostedProvider::new(host, "e2e", &roots, None).await;
+    let provider = hosted::HostedProvider::new(host, "e2e", &roots, images, None).await;
     let provider = provider.expect("provider");
-    let base_image = base_image.to_str().expect("a UTF-8 path");
-    provider.check_image(base_image).expect("the base image");
+    while provider.prepare_image(&base_image).await.expect("fetch") != ImageStatus::Held {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let held = scratch.path().join("images").join(base_image.to_string());
+    let before = std::fs::metadata(&held).expect("base image");
     let machine = entity::EntityId::new(machine::MACHINE_TYPE, name);
     let booted = provider.start(BootSpec {
-        base_image: base_image.to_owned(),
+        base_image,
         workspace: workspace.clone(),
         vcpus: 1,
         memory_mib: 256,
@@ -124,7 +164,7 @@ async fn round_trip(host: Arc<dyn MachineHost>, assets: &Path, name: &str) {
     drop(running);
 
     // The guest wrote its own root, never the image it started from.
-    let after = std::fs::metadata(base_image).expect("base image");
+    let after = std::fs::metadata(held).expect("base image");
     let stamp = |meta: &std::fs::Metadata| (meta.len(), meta.modified().expect("mtime"));
     assert_eq!(stamp(&before), stamp(&after), "the base image is untouched");
     let left = std::fs::read_dir(&roots).expect("roots").count();

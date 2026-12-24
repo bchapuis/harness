@@ -41,7 +41,6 @@ GATEWAY=target/debug/machine-gateway
 IMAGE="$ASSETS/machine.ext4"
 KERNEL="$ASSETS/vmlinux"
 FIRECRACKER_BIN="$ASSETS/firecracker"
-BASE_IMAGE="$IMAGE"
 RUNNER=${MACHINE_RUNNER_IMAGE:-machine-runner:1}
 WANT=${MACHINE_MECHANISM:-auto}
 MECHANISM=fake
@@ -86,8 +85,8 @@ fi
 if [ "$WANT" != fake ] && assets_missing; then
   echo "  Guest assets missing or incomplete ($ASSETS)."
   if [ "${MACHINE_BUILD_ASSETS:-1}" = "1" ] && docker_ok; then
-    # Smaller than the build's 1 GiB default: provisioning imports and
-    # replicates the whole image, so its size is the cost of `provision`.
+    # Smaller than the build's 1 GiB default: each node that boots the machine
+    # copies the image, so its size is the cost of a first boot.
     echo "▸ building guest assets (docker; a few minutes the first time)"
     if [ "$kvm" = yes ]; then microvm=1; else microvm=0; fi
     MACHINE_IMAGE_MIB=${MACHINE_IMAGE_MIB:-512} MICROVM_ASSETS=$microvm guest/machine-image/build.sh
@@ -121,11 +120,22 @@ case "$WANT" in
 esac
 
 mkdir -p "$DATA"
+# The nodes fetch the image, under its id, from a store they share: here a
+# directory, and a web server's URL across hosts.
+STORE="$DATA/image-store"
+STORE_ARGS=()
 if [ "$MECHANISM" = "fake" ]; then
-  # With no guest, any file will do as a base image. `bs=1048576` because BSD
-  # and GNU dd disagree on the `1m` suffix.
-  BASE_IMAGE="$DATA/base.img"
-  [ -f "$BASE_IMAGE" ] || dd if=/dev/zero of="$BASE_IMAGE" bs=1048576 count=64 2>/dev/null
+  # With no guest to boot, any image will do.
+  IMAGE_ID=$("$BIN" image-id /dev/null)
+else
+  IMAGE_ID=$("$BIN" image-id "$IMAGE")
+  STORE_ARGS=(--image-store "$STORE")
+  if [ ! -f "$STORE/$IMAGE_ID" ]; then
+    mkdir -p "$STORE"
+    # Under its id only once it is whole.
+    cp "$IMAGE" "$STORE/incoming"
+    mv "$STORE/incoming" "$STORE/$IMAGE_ID"
+  fi
 fi
 
 # --- A key for the demo ------------------------------------------------------
@@ -160,6 +170,7 @@ echo "▸ booting three nodes (logs in $DATA/node*.log)"
 for i in 1 2 3; do
   "$BIN" node --id "$i" --nodes 3 --data "$DATA/node$i" ${SECRET[@]+"${SECRET[@]}"} \
     --port-base "$PORT_BASE" --mechanism "$MECHANISM" ${MECHANISM_ARGS[@]+"${MECHANISM_ARGS[@]}"} \
+    ${STORE_ARGS[@]+"${STORE_ARGS[@]}"} \
     --client "$GATEWAY_ID=127.0.0.1" --relay-base "$RELAY_BASE" \
     --admin "127.0.0.1:$((ADMIN_BASE + i - 1))" \
     > "$DATA/node$i.log" 2>&1 &
@@ -188,8 +199,11 @@ done
 # Provisioning is a journaled entity command (machine §4). The machine's SSH
 # host key is drawn here, so its identity survives every move.
 echo "▸ provisioning machine \`$MACHINE\`"
-"$BIN" provision "$MACHINE" "${ADMIN[@]}" --base-image "$BASE_IMAGE" --key "$KEY.pub" \
+"$BIN" provision "$MACHINE" "${ADMIN[@]}" --base-image "$IMAGE_ID" --key "$KEY.pub" \
   --vcpus 1 --memory-mib 512 --checkpoint-secs 30 --lease-secs 10
+# A machine an earlier run left keeps the image it had, which may be rebuilt
+# since.
+"$BIN" base-image "$MACHINE" "${ADMIN[@]}" --set "$IMAGE_ID"
 
 STATUS_CMD="$BIN status $MACHINE ${ADMIN[*]}"
 SSH_OPTS="-i $KEY -o UserKnownHostsFile=$DATA/known_hosts -o StrictHostKeyChecking=accept-new"
@@ -239,8 +253,8 @@ else
   DEBUG="docker logs \$(docker ps -aq --filter name=harness-machine | head -1)"
 fi
 cat <<EOF
-  SSH in. The first connection boots the machine from its base image, so
-  expect a few seconds. Your username is journaled as the principal, and the host key
+  SSH in. The first connection fetches the machine's base image to its node and
+  boots from it, so expect a few seconds. Your username is journaled as the principal, and the host key
   you pin is the machine's own (machine-gateway §4):
 
     ssh $SSH_OPTS -p $SSH_PORT alice@127.0.0.1

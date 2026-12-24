@@ -12,7 +12,7 @@ rust-version.workspace = true
 # For its `wire` module alone: the routes, bodies, and stream events the
 # gateway serves, so the client cannot drift from them.
 agent-gateway.workspace = true
-agent-http.workspace = true
+http-client.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 tokio.workspace = true

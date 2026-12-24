@@ -254,6 +254,8 @@ Of a persistent machine, only the workspace lasts. The machine itself is thrown 
 
 A machine boots from its base image, which the owner supplies, and runs on its own copy of it. The machine writes that copy, and the copy is discarded when the machine stops. So a program installed outside the workspace lasts until the machine stops, and every boot starts fresh ([machine](machine-spec.md) §2).
 
+Any node can come to boot a machine, so no node can be the one place its image is kept. Images are in a store outside the cluster, an **image store**, each named by a digest of its bytes. The machine keeps that name. A node that boots the machine for the first time fetches the image, checks it against the name, and keeps a copy, so its later boots need no store. An image that changes has another name, and an operator points the machine at it ([machine](machine-spec.md) §3.6, §4).
+
 The workspace lasts as of its last capture. While someone is connected, the alarm captures it once per checkpoint interval, set when the machine is provisioned. A crash loses at most the writes since the last capture, and a capture that fails is journaled as skipped ([machine](machine-spec.md) §6). The workspace's file commands read and write it with no machine running ([machine](machine-spec.md) §4).
 
 ### 4.2 The machine host
@@ -281,6 +283,8 @@ This section is for a reader of the code. Figure 11 draws the product's crates f
 This section is for an operator. Three or more `machine-node` nodes host machine entities, each with an admin socket and a relay. The machine itself runs on the node hosting its entity, which reaches `machine-guest`, the process inside the guest, over the guest wire.
 
 One or more `machine-gateway` processes join the same transport as non-voting members that host nothing. Each terminates SSH, reads a machine's keys and journals its attachments through the machine entity, and bridges a session's channels through the relay of the node that runs the machine. A client connects to any gateway, whichever node leads its machine.
+
+Every node names the same image store with `--image-store`: a directory all of them can read, or the URL of a web server that serves files, a public bucket included. An operator puts an image there, under the name `machine-node image-id` prints for it, before provisioning a machine from it, and keeps it for as long as a machine uses it. A node only reads the store, and sends a web server no credentials, so keep secrets out of an image, or the server on a private network.
 
 The nodes and the gateways share one cluster secret, set with `--secret`, and refuse a process that presents another or none. The secret guards the relays too, which lead into every machine. Without a secret, a node or a gateway starts only when it listens on loopback, as in the demo.
 

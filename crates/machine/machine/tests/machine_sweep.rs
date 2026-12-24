@@ -39,6 +39,7 @@ use entity::testing::ActivationSingletonPerNode;
 use entity::testing::CommitMonotonic;
 use machine::Attach;
 use machine::Detach;
+use machine::ImageId;
 use machine::Machine;
 use machine::MachineProvider;
 use machine::Provision;
@@ -69,7 +70,7 @@ fn config() -> EntityConfig {
 fn provision(owner: &str, interval: Duration) -> Provision {
     Provision {
         owner: owner.into(),
-        base_image: "base.img".into(),
+        base_image: ImageId::default(),
         vcpus: 1,
         memory_mib: 128,
         checkpoint: interval,

@@ -4,9 +4,10 @@
 //!
 //! `node` is a cluster member that hosts machines ([`node`]). The other
 //! subcommands are one-shot: each sends one entity command through a node's
-//! admin socket ([`admin`]).
+//! admin socket ([`admin`]), but for `image-id`, which reads a file.
 
 mod admin;
+mod images;
 mod node;
 
 use std::collections::BTreeMap;
@@ -19,9 +20,11 @@ use machine::AddKey;
 use machine::Cidr;
 use machine::EgressConfig;
 use machine::EgressPolicy;
+use machine::ImageId;
 use machine::MachineError;
 use machine::Provision;
 use machine::RevokeKey;
+use machine::SetBaseImage;
 use machine::SetEgress;
 
 use crate::admin::AdminReply;
@@ -36,22 +39,38 @@ machine-node: persistent lightweight VMs as entities (machine spec)
   node    --id <n> --mechanism <microvm|container|fake> [--nodes 3] [--data DIR]
           [--firecracker PATH] [--kernel PATH]
           [--container-cli docker] [--runner-image machine-runner:1]
+          --image-store <DIR|URL> [--image-cache-mib CACHE]
           [--client <id>=<host>]… [--relay-base 7651]
           [--egress-uplink IFACE --egress-pool CIDR [--cluster-cidr CIDR]…]
           [--admin ADDR] [--peer <id>=<host>]… [--bind-host 127.0.0.1]
           [--port-base 7601] [--secret SECRET] [--shards SHARDS]
 
-  provision <machine> --base-image PATH [--key PUBKEY]… [--owner WHO]
+  image-id <file>
+  provision <machine> --base-image IMAGE-ID [--key PUBKEY]… [--owner WHO]
           [--vcpus 1] [--memory-mib 512] [--checkpoint-secs 30] [--lease-secs 10]
   status  <machine>
   key     <machine> [--add PUBKEY]… [--revoke FINGERPRINT]…
   egress  <machine> (--policy open|none | --allow CIDR…)
+  base-image <machine> --set IMAGE-ID
 
-Every client subcommand takes one or more --admin ADDR (a node's admin socket);
+Every subcommand on a machine takes one or more --admin ADDR (a node's admin socket);
 they are tried in turn, so a command still works after one node is killed.
 
 --nodes, --port-base, --relay-base, --secret, and --shards must be the same on
 every node. A flag of another mechanism is an error.
+
+--image-store is where a node fetches a machine's base image, the first time it
+boots it: the same store on every node. `image-id` prints the id of an image
+file, and the store holds the file under that name:
+
+  cp machine.ext4 DIR/$(machine-node image-id machine.ext4)
+
+Keep it there for as long as a machine uses it. A node keeps what it fetched
+under --data, up to --image-cache-mib. A URL is a web server's, http:// or
+https://, which a node asks for URL/IMAGE-ID: any server of static files does,
+a public bucket included. The node sends no credentials and follows no
+redirect, so an image is readable by whoever reaches the server and knows its
+id. --mechanism fake boots no image, and takes no store.
 
 --secret is the cluster's: who knows it joins, and opens the relay into every
 machine. It has no default, and a node whose --bind-host is not loopback does
@@ -72,7 +91,10 @@ effect at its next boot.
 ";
 
 fn usage() -> String {
-    USAGE.replace("SHARDS", &NodeConfig::default().shards.to_string())
+    let defaults = NodeConfig::default();
+    USAGE
+        .replace("SHARDS", &defaults.shards.to_string())
+        .replace("CACHE", &defaults.image_cache_mib.to_string())
 }
 
 #[tokio::main]
@@ -80,10 +102,12 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("node") => run_node(&args[1..]).await,
+        Some("image-id") => run_image_id(&args[1..]),
         Some("provision") => run_provision(&args[1..]).await,
         Some("status") => run_status(&args[1..]).await,
         Some("key") => run_key(&args[1..]).await,
         Some("egress") => run_egress(&args[1..]).await,
+        Some("base-image") => run_base_image(&args[1..]).await,
         Some("--help") | Some("-h") | None => {
             print!("{}", usage());
             return;
@@ -150,6 +174,10 @@ fn node_config(args: &[String]) -> Result<NodeConfig, String> {
             "--egress-uplink" => egress_uplink = Some(next(&mut rest, flag)?),
             "--egress-pool" => egress_pool = Some(next(&mut rest, flag)?),
             "--cluster-cidr" => cluster_cidrs.push(next(&mut rest, flag)?),
+            "--image-store" => opts.image_store = Some(next(&mut rest, flag)?),
+            "--image-cache-mib" => {
+                opts.image_cache_mib = parse(flag, &next(&mut rest, flag)?)?;
+            }
             "--mechanism" => {
                 let value = next(&mut rest, flag)?;
                 opts.mechanism = Some(match value.as_str() {
@@ -300,9 +328,19 @@ fn common(args: &[String]) -> Result<Common, String> {
     })
 }
 
+/// Print the id of an image file, the name an image store holds it under.
+fn run_image_id(args: &[String]) -> Result<(), String> {
+    let [path] = args else {
+        return Err("image-id takes one file".to_string());
+    };
+    let id = std::fs::File::open(path).and_then(ImageId::of);
+    println!("{}", id.map_err(|e| format!("read {path}: {e}"))?);
+    Ok(())
+}
+
 async fn run_provision(args: &[String]) -> Result<(), String> {
     let common = common(args)?;
-    let mut base_image = String::new();
+    let mut base_image = None;
     let mut owner = std::env::var("USER").unwrap_or_else(|_| "operator".to_string());
     let mut vcpus: u8 = 1;
     let mut memory_mib: u32 = 512;
@@ -311,7 +349,7 @@ async fn run_provision(args: &[String]) -> Result<(), String> {
     let mut authorized_keys = BTreeMap::new();
     for (flag, value) in &common.rest {
         match flag.as_str() {
-            "--base-image" => base_image = value.clone(),
+            "--base-image" => base_image = Some(parse::<ImageId>(flag, value)?),
             "--owner" => owner.clone_from(value),
             "--vcpus" => vcpus = parse(flag, value)?,
             "--memory-mib" => memory_mib = parse(flag, value)?,
@@ -324,20 +362,10 @@ async fn run_provision(args: &[String]) -> Result<(), String> {
             other => return Err(format!("provision: unknown flag: {other}")),
         }
     }
-    if base_image.is_empty() {
-        return Err(
-            "--base-image is required: the image every boot of the machine starts from \
-                    (guest/machine-image/build.sh produces machine.ext4)"
-                .to_string(),
-        );
-    }
-    // Absolute, because every node that boots the machine opens it at this
-    // path.
-    let base_image = std::path::Path::new(&base_image)
-        .canonicalize()
-        .map_err(|e| format!("--base-image {base_image}: {e}"))?
-        .to_string_lossy()
-        .into_owned();
+    let base_image = base_image.ok_or(
+        "--base-image is required: the id of the image every boot of the machine starts from \
+         (guest/machine-image/build.sh produces machine.ext4, and `image-id` prints its id)",
+    )?;
     let provision = Provision {
         owner,
         base_image,
@@ -464,6 +492,28 @@ async fn run_egress(args: &[String]) -> Result<(), String> {
             common.machine
         ),
         other => return Err(common.failed("egress", other)),
+    }
+    Ok(())
+}
+
+async fn run_base_image(args: &[String]) -> Result<(), String> {
+    let common = common(args)?;
+    let [(flag, value)] = &common.rest[..] else {
+        return Err("base-image takes one --set IMAGE-ID".to_string());
+    };
+    if flag != "--set" {
+        return Err(format!("base-image: unknown flag: {flag}"));
+    }
+    let image = parse(flag, value)?;
+    match common
+        .call("base-image", Command::SetBaseImage(SetBaseImage { image }))
+        .await?
+    {
+        AdminReply::Done => println!(
+            "machine `{}` base image set to {image}, effective from its next boot",
+            common.machine
+        ),
+        other => return Err(common.failed("base-image", other)),
     }
     Ok(())
 }

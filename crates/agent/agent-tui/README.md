@@ -49,7 +49,7 @@ A prompt that is one of these words alone is a command on the open agent, not a 
 | --- | --- |
 | `src/main.rs` | The flags, and the loop that draws and reads keys |
 | `src/app.rs` | The state, and how a key or a gateway reply changes it |
-| `src/client.rs` | The gateway calls, over `agent-http` |
+| `src/client.rs` | The gateway calls, over `http-client` |
 | `src/ui.rs` | The screen |
 
 ## Limits

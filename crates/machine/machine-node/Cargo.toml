@@ -15,6 +15,7 @@ actor-runtime.workspace = true
 entity.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
+http-client.workspace = true
 machine-host.workspace = true
 machine = { workspace = true, features = ["host"] }
 # A key's fingerprint, for the one-shot `key` subcommand.
