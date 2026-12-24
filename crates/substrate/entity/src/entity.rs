@@ -109,7 +109,9 @@ pub trait Entity: Sized + Send + 'static {
         async {}
     }
 
-    /// The hibernation veto, consulted only on idle eviction (§8).
+    /// The hibernation veto, consulted only on idle eviction (§8). It need not
+    /// answer for files in the workspace that no capture committed: those hold
+    /// the entity by themselves (entity-facets §5.1).
     fn can_hibernate(&self, _state: &Self::State) -> bool {
         true
     }

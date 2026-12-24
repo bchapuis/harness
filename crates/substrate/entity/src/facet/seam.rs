@@ -316,6 +316,13 @@ pub trait Facet: Send + Sync + 'static {
 
     fn discard(_form: &mut Self::Form) {}
 
+    /// Whether the form holds the entity resident, because hibernation would
+    /// lose what it has and the journal does not (entity-facets §4.2). It can
+    /// cost a read of the whole form.
+    fn uncaptured(_form: &Self::Form) -> bool {
+        false
+    }
+
     /// The snapshot contribution: bulk bytes go to the blob area, ids come back.
     fn snapshot(
         form: &Self::Form,
@@ -396,6 +403,8 @@ pub trait FacetSeams: Send + Sync + 'static {
 
     fn discard(forms: &mut Self::Forms);
 
+    fn uncaptured(forms: &Self::Forms) -> bool;
+
     fn snapshot(
         forms: &Self::Forms,
         env: &FacetEnv,
@@ -444,6 +453,10 @@ impl FacetSeams for () {
     }
 
     fn discard(_forms: &mut ()) {}
+
+    fn uncaptured(_forms: &()) -> bool {
+        false
+    }
 
     async fn snapshot(_forms: &(), _env: &FacetEnv) -> Result<Vec<(u8, Vec<u8>)>, FacetError> {
         Ok(Vec::new())
@@ -538,6 +551,10 @@ macro_rules! facet_set_tuple {
 
             fn discard(forms: &mut Self::Forms) {
                 $($T::discard(&mut forms.$i);)+
+            }
+
+            fn uncaptured(forms: &Self::Forms) -> bool {
+                $($T::uncaptured(&forms.$i))||+
             }
 
             fn snapshot(
@@ -743,6 +760,12 @@ impl<FS: FacetSeams> FacetCell<FS> {
     pub(crate) fn discard(&self) {
         let mut forms = self.forms.lock().expect("facet forms lock");
         FS::discard(&mut forms);
+    }
+
+    /// Whether a facet holds the entity resident. Runs on a clone of the forms,
+    /// since it can read a whole workspace.
+    pub(crate) fn uncaptured(&self) -> bool {
+        FS::uncaptured(&self.forms())
     }
 
     /// Every facet's roots and facet 0's: what the host adds to a collection.

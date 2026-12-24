@@ -41,9 +41,22 @@ use cap_std::fs::File;
 use cap_std::fs::Metadata;
 use cap_std::fs::OpenOptions;
 use cap_std::fs::OpenOptionsExt;
+use entity::facet::Caches;
+use entity::facet::Exclusions;
 use futures::lock::Mutex;
 use futures::lock::OwnedMutexGuard;
 use rustix::fs::OFlags;
+
+/// What an agent's workspace keeps: what its calls left when they ended. A
+/// command left running can write for as long as its sandbox is open, and an
+/// agent with nothing to do releases that by hibernating, so such a write must
+/// not hold it (§5.2).
+pub struct CallFiles;
+
+impl Exclusions for CallFiles {
+    const NAMES: &'static [&'static str] = Caches::NAMES;
+    const HOLDS_UNCAPTURED: bool = false;
+}
 
 /// One activation's workspace directory (module docs).
 pub struct Files {

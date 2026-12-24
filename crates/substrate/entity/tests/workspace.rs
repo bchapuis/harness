@@ -2,7 +2,8 @@
 //! commit with the command (E19), an unchanged tree or an excluded cache
 //! commits nothing (§7), an entity type chooses what its captures skip, and the
 //! checkpoint plus delta records rehydrate the
-//! directory byte for byte across hibernation (E12, E20).
+//! directory byte for byte across hibernation (E12, E20). What no capture
+//! committed holds the entity resident, unless its type gives that up.
 
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -303,4 +304,189 @@ fn a_clear_empties_the_directory_and_a_requested_compaction_snapshots_at_once() 
             assert_eq!(got, None, "{path} is durably gone");
         }
     });
+}
+
+/// A studio that gives up what its captures did not take.
+struct Careless;
+
+impl Exclusions for Careless {
+    const NAMES: &'static [&'static str] = Caches::NAMES;
+    const HOLDS_UNCAPTURED: bool = false;
+}
+
+/// Write a file and leave it uncaptured.
+#[derive(Clone, Serialize, Deserialize)]
+struct Scribble(String, Vec<u8>);
+impl Message for Scribble {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("test.WorkspaceScribble");
+}
+impl<X: Exclusions> EntityHandler<Scribble> for Studio<X> {
+    async fn handle(&mut self, Scribble(path, bytes): Scribble, ctx: &mut EntityCtx<Self>) {
+        let disk = ctx.workspace().dir_path().expect("dir").join(path);
+        std::fs::create_dir_all(disk.parent().expect("parent")).expect("mkdir");
+        std::fs::write(disk, bytes).expect("write");
+    }
+}
+
+/// Capture, and reply with whether the capture was staged.
+#[derive(Clone, Serialize, Deserialize)]
+struct Capture;
+impl Message for Capture {
+    type Reply = bool;
+    const MANIFEST: Manifest = Manifest::new("test.WorkspaceCapture");
+}
+impl<X: Exclusions> EntityHandler<Capture> for Studio<X> {
+    async fn handle(&mut self, _: Capture, ctx: &mut EntityCtx<Self>) -> bool {
+        ctx.workspace().capture().is_ok()
+    }
+}
+
+/// Reply with the workspace's directory, for a test to change behind the
+/// entity's back, as a sandbox does.
+#[derive(Clone, Serialize, Deserialize)]
+struct Where;
+impl Message for Where {
+    type Reply = std::path::PathBuf;
+    const MANIFEST: Manifest = Manifest::new("test.WorkspaceWhere");
+}
+impl<X: Exclusions> EntityHandler<Where> for Studio<X> {
+    async fn handle(&mut self, _: Where, ctx: &mut EntityCtx<Self>) -> std::path::PathBuf {
+        ctx.workspace().dir_path().expect("dir")
+    }
+}
+
+/// One studio of `X` on a node of its own, with an idle window of 10 ms.
+struct Idler<X: Exclusions> {
+    _scratch: tempfile::TempDir,
+    sim: Simulation,
+    recorder: Recorder,
+    studios: entity::Entities<Studio<X>>,
+}
+
+impl<X: Exclusions> Idler<X> {
+    fn new(seed: u64) -> Idler<X> {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let sim = Simulation::new(seed);
+        let recorder = Recorder::new();
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig {
+                events: std::sync::Arc::new(recorder.clone()),
+                ..LocalConfig::default()
+            },
+        );
+        let node = system.entity_node().facets_dir(scratch.path());
+        let studios = node.entities(EntityConfig {
+            idle_after: Duration::from_millis(10),
+            ..EntityConfig::default()
+        });
+        Idler {
+            _scratch: scratch,
+            sim,
+            recorder,
+            studios,
+        }
+    }
+
+    fn ask<M: Message + Clone>(&self, msg: M) -> M::Reply
+    where
+        Studio<X>: EntityHandler<M>,
+    {
+        let studio = self.studios.entity("studio/0");
+        self.sim
+            .block_on(async move { studio.ask(msg).await })
+            .expect("ask")
+    }
+
+    /// Whether the studio hibernates within a hundred idle windows.
+    fn hibernates(&self) -> bool {
+        let ended = || {
+            let events = self.recorder.events();
+            let ended = |e: &EntityEvent| matches!(e, EntityEvent::Deactivated { .. });
+            let events = events.iter().filter_map(|e| e.as_app::<EntityEvent>());
+            events.filter(|e| ended(e)).count()
+        };
+        let before = ended();
+        self.sim.run_for(Duration::from_secs(1));
+        ended() > before
+    }
+}
+
+fn scribble(path: &str) -> Scribble {
+    Scribble(path.into(), b"kept".to_vec())
+}
+
+/// Entity-facets §5.1: the studio has no veto and no flag of its own, and
+/// still what it left uncaptured outlasts its idle window.
+#[test]
+fn an_uncaptured_write_holds_the_entity_until_its_capture_commits() {
+    let idler = Idler::<Caches>::new(29);
+    idler.ask(scribble("note"));
+    assert!(!idler.hibernates(), "the write is nowhere else");
+
+    assert!(idler.ask(Capture));
+    assert!(idler.hibernates(), "the write is in the journal");
+    assert_eq!(idler.ask(Get("note".into())), Some(b"kept".to_vec()));
+}
+
+/// A capture says nothing of what a sandbox writes after it.
+#[test]
+fn a_write_after_the_capture_holds_the_entity_again() {
+    let idler = Idler::<Caches>::new(31);
+    let dir = idler.ask(Where);
+    idler.ask(scribble("note"));
+    assert!(idler.ask(Capture));
+    std::fs::write(dir.join("note"), b"late").expect("write");
+    assert!(!idler.hibernates());
+
+    assert!(idler.ask(Capture));
+    assert!(idler.hibernates());
+    assert_eq!(idler.ask(Get("note".into())), Some(b"late".to_vec()));
+}
+
+#[test]
+fn a_capture_that_fails_leaves_the_entity_held() {
+    let idler = Idler::<Caches>::new(37);
+    let big = idler.ask(Where).join("big");
+    idler.ask(scribble("note"));
+    // Sparse: the bound counts lengths before it reads a byte.
+    let file = std::fs::File::create(&big).expect("create");
+    file.set_len(entity::facet::MAX_TREE_BYTES).expect("grow");
+    assert!(!idler.ask(Capture), "over the bound");
+    assert!(!idler.hibernates());
+
+    std::fs::remove_file(big).expect("remove");
+    assert!(idler.ask(Capture));
+    assert!(idler.hibernates());
+}
+
+/// What no capture would take holds nothing: a tree only read, an excluded
+/// name, and a directory that is gone.
+#[test]
+fn an_entity_with_nothing_to_capture_hibernates() {
+    let idler = Idler::<Caches>::new(41);
+    idler.ask(scribble("note"));
+    assert!(idler.ask(Capture));
+    assert!(idler.hibernates());
+
+    assert_eq!(idler.ask(Get("note".into())), Some(b"kept".to_vec()));
+    assert!(idler.hibernates(), "only read");
+
+    idler.ask(scribble("target/debug/app"));
+    assert!(idler.hibernates(), "excluded");
+
+    std::fs::remove_dir_all(idler.ask(Where)).expect("external loss");
+    assert!(idler.hibernates(), "lost");
+    assert_eq!(idler.ask(Get("note".into())), Some(b"kept".to_vec()));
+}
+
+#[test]
+fn a_type_that_gives_up_uncaptured_writes_hibernates_over_them() {
+    let idler = Idler::<Careless>::new(43);
+    idler.ask(scribble("note"));
+    assert!(idler.hibernates());
+    assert_eq!(idler.ask(Get("note".into())), None);
 }

@@ -36,8 +36,6 @@ use entity::facet::AlarmDue;
 use entity::facet::BlobId;
 use entity::facet::Exclusions;
 use entity::facet::Workspace;
-use entity::facet::WorkspaceCapture;
-use entity::facet::WorkspaceError;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -213,12 +211,6 @@ pub enum MachineEvent {
 #[derive(Default)]
 struct Activation {
     running: Option<Arc<dyn RunningMachine>>,
-    /// The workspace directory might hold writes no capture has staged: since
-    /// the last capture that staged it with no machine running, a machine was
-    /// started over it or a workspace file command began to change it. The
-    /// host cannot see guest writes, so "was started" stands in for "has
-    /// written".
-    dirty: bool,
     last_capture: Option<Instant>,
 }
 
@@ -256,16 +248,14 @@ impl<S: EntitySystem> Machine<S> {
             machine: ctx.id().clone(),
             egress: state.egress.clone(),
         };
-        // Before the start: under a shared mount, a guest whose boot fails can
-        // have written the directory.
-        self.act.dirty = true;
         match self.provider.start(spec).await {
             Ok(running) => {
                 self.act.running = Some(running);
                 Ok(())
             }
             Err(e) => {
-                // Capture what it wrote, or the machine never hibernates.
+                // Under a shared mount a guest whose boot fails can have
+                // written the directory. Capture that, or it holds the machine.
                 ctx.alarm().set_after(Duration::ZERO);
                 Err(MachineError::Provider(e.to_string()))
             }
@@ -276,16 +266,6 @@ impl<S: EntitySystem> Machine<S> {
         if let Some(running) = self.act.running.take() {
             running.stop().await;
         }
-    }
-
-    /// Stage the workspace directory's delta into this command's batch. With
-    /// no machine running, a staged directory holds nothing uncaptured.
-    fn stage_delta(&mut self, ctx: &EntityCtx<Self>) -> Result<WorkspaceCapture, WorkspaceError> {
-        let stats = ctx.workspace().capture()?;
-        if self.act.running.is_none() {
-            self.act.dirty = false;
-        }
-        Ok(stats)
     }
 
     /// One capture (machine §6): pull the guest's workspace, stop the machine
@@ -312,7 +292,7 @@ impl<S: EntitySystem> Machine<S> {
         if stop || died {
             self.stop_running().await;
         }
-        let staged = self.stage_delta(ctx);
+        let staged = ctx.workspace().capture();
         self.act.last_capture = Some(now);
         let mut events = Vec::new();
         let failure = match staged {
@@ -359,10 +339,10 @@ impl<S: EntitySystem> Machine<S> {
 
     /// Make `change` to `path` in the workspace, and commit it in this
     /// command's own batch. One that fails part-way leaves what it did in the
-    /// directory, so a capture follows at once, and until one stages the
-    /// directory the machine does not hibernate.
+    /// directory, so a capture follows at once, and until one commits it the
+    /// directory holds the machine resident (entity-facets §5.1).
     fn change_workspace(
-        &mut self,
+        &self,
         ctx: &EntityCtx<Self>,
         path: &str,
         change: impl FnOnce(&Dir, &Path) -> std::io::Result<()>,
@@ -370,9 +350,8 @@ impl<S: EntitySystem> Machine<S> {
         self.workspace_guard(ctx.state())?;
         let path = workspace_path(path)?;
         let dir = self.workspace_dir(ctx)?;
-        self.act.dirty = true;
         let changed = change(&dir, path).map_err(workspace_err);
-        let staged = changed.and_then(|()| self.stage_delta(ctx).map_err(workspace_err));
+        let staged = changed.and_then(|()| ctx.workspace().capture().map_err(workspace_err));
         if staged.is_err() {
             ctx.alarm().set_after(Duration::ZERO);
         }
@@ -510,8 +489,10 @@ impl<S: EntitySystem> Entity for Machine<S> {
         Ok(())
     }
 
+    /// A running guest can hold writes no pull has brought here. What is in the
+    /// directory uncaptured holds the machine by itself (entity-facets §5.1).
     fn can_hibernate(&self, state: &MachineState) -> bool {
-        state.attachments.is_empty() && !self.act.dirty
+        state.attachments.is_empty() && self.act.running.is_none()
     }
 
     async fn stopped(&mut self, _ctx: &HookCtx<Self>) {
@@ -537,10 +518,7 @@ impl<S: EntitySystem> EntityHandler<AlarmDue> for Machine<S> {
             .act
             .last_capture
             .is_none_or(|last| now.duration_since(last) >= checkpoint);
-        let idle = self.act.running.is_none() && !self.act.dirty;
-        // An attachment whose machine never booted here, as after a failover,
-        // has nothing to capture.
-        if due && !idle {
+        if due {
             let captured = self.capture(ctx, now, false).await;
             ctx.persist(captured).await;
         }

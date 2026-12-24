@@ -203,7 +203,7 @@ A persistent machine's workspace is durable to its last committed capture, and n
 ## 7. Lifecycle and failure
 
 - **Activation:** activating a persistent machine MUST NOT boot a machine.
-- **Hibernation:** the persistent machine MUST refuse idle hibernation while an attachment is live or the workspace directory might hold writes no capture has staged (§6). A boot that fails can leave such writes under a shared mount, and so can a workspace file command that fails.
+- **Hibernation:** the persistent machine MUST refuse idle hibernation while an attachment is live or a machine runs, since a guest can hold writes that no pull has brought to the directory. A write in the directory that no capture has committed holds it resident as well (entity-facets §5.1). A boot that fails can leave such writes under a shared mount, and so can a workspace file command that fails.
 - **Deactivation:** every end of an activation MUST stop the machine.
 - **The session lease:** while attached, the activation MUST commit a fenced append at least once per lease interval, or once per capture where a capture takes longer: the alarm that appends is the one that captures (§6). Any outcome but a contiguous commit ends the activation (entity §6).
 - **The deposed side:** a deposed activation MUST stop its machine and sever its attachments within the lease interval plus one bounded capture and the quorum timeout (entity-storage §10; M5). Until then its machine can run beside the new leader's, unable to commit, and its workspace directory is discarded (E20).

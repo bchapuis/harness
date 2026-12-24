@@ -72,6 +72,11 @@ const MAX_RECORD_BYTES: usize = 8 << 20;
 /// earlier one's files as deleted.
 pub trait Exclusions: Send + Sync + 'static {
     const NAMES: &'static [&'static str];
+
+    /// Whether a write that no capture committed keeps the entity from
+    /// hibernating. `false` gives such writes up: hibernation drops them. Only
+    /// for a type whose captures already took all it promised to keep.
+    const HOLDS_UNCAPTURED: bool = true;
 }
 
 /// Regenerable caches and a repository's history: what [`Workspace`] skips unless its
@@ -455,6 +460,23 @@ impl<X: Exclusions> Facet for Workspace<X> {
             let _ = tree::wipe(&dir.root);
         }
         form.0 = None;
+    }
+
+    /// The directory is compared with the committed index, since nothing tells
+    /// the facet of a write: whoever took the path may only read, and a sandbox
+    /// can write after a capture.
+    fn uncaptured(form: &WorkspaceForm) -> bool {
+        let Some(dir) = form.0.as_ref().filter(|_| X::HOLDS_UNCAPTURED) else {
+            return false;
+        };
+        let mut delta = WorkspaceStage::default();
+        match capture_into(dir, X::NAMES, &mut delta) {
+            Ok(_) => !delta.records.is_empty(),
+            // Nothing is left to capture.
+            Err(WorkspaceError::RootLost) => false,
+            // Over a bound it differs, and unread it might.
+            Err(_) => true,
+        }
     }
 
     async fn snapshot(form: &WorkspaceForm, env: &FacetEnv) -> Result<Vec<u8>, FacetError> {

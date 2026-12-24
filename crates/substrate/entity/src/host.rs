@@ -1275,6 +1275,8 @@ impl<G: Entity> Handler<CheckIdle> for Host<G> {
         if idle_for >= self.core.idle_window
             && self.entity.can_hibernate(&self.core.state)
             && alarm_covered
+            // Last, since it can read a whole workspace (entity-facets §4.2).
+            && !self.core.activation.facets.uncaptured()
         {
             self.hibernate(ctx).await;
         } else {

@@ -273,6 +273,7 @@ A caller archives an agent to close it and deletes it to give back what it store
 - A capture over the facet's durable cap MUST resolve the call as `ToolError::Sandbox`, its delta not persisted. A later capture persists every change since the last committed one.
 - A capture that finds the workspace root gone MUST resolve the call as `ToolError::EnvironmentLost` (§5.3). A root already gone when the outcome reaches the agent ends the activation before any capture, as a facet that cannot begin does: the call is then an orphan and resolves by its policy (§5.3), with no `WorkspaceReset`.
 - A timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled. Its capture records the workspace as it stood, and the next capture, whichever call it follows, what the call wrote afterwards. Under a copied workspace those writes can be lost if another call changes the workspace before the next command (agent-sandbox §5.4).
+- An agent MUST declare that it gives up its uncaptured writes (entity-facets §5.1): what no later call captures is lost when the agent hibernates. A command left running can write for as long as its sandbox is open, and an agent with nothing to do releases its sandbox by hibernating, so one held by such a write would keep both.
 
 ### 5.3 Crash and environment loss
 

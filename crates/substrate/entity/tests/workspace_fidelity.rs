@@ -6,6 +6,7 @@
 //! snapshot.
 
 use std::fs;
+use std::marker::PhantomData;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -22,20 +23,35 @@ use entity::EntityCtx;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::NoEvent;
+use entity::facet::Caches;
+use entity::facet::Exclusions;
 use entity::facet::Workspace;
 use entity::facet::WorkspaceCapture;
 use entity::facet::WorkspaceError;
 use serde::Deserialize;
 use serde::Serialize;
 
-#[derive(Default)]
-struct Studio;
+struct Studio<X>(PhantomData<fn() -> X>);
 
-impl Entity for Studio {
+impl<X> Default for Studio<X> {
+    fn default() -> Studio<X> {
+        Studio(PhantomData)
+    }
+}
+
+/// A studio that hibernates over what it never captured.
+struct Careless;
+
+impl Exclusions for Careless {
+    const NAMES: &'static [&'static str] = Caches::NAMES;
+    const HOLDS_UNCAPTURED: bool = false;
+}
+
+impl<X: Exclusions> Entity for Studio<X> {
     type System = SimSystem;
     type State = ();
     type Event = NoEvent;
-    type Facets = (Workspace,);
+    type Facets = (Workspace<X>,);
     const ENTITY_TYPE: &'static str = "test.WorkspaceFidelity";
 
     fn apply(_state: &mut (), event: &NoEvent) {
@@ -83,7 +99,7 @@ impl Message for Run {
     type Reply = Option<(usize, usize)>;
     const MANIFEST: Manifest = Manifest::new("test.FidelityRun");
 }
-impl EntityHandler<Run> for Studio {
+impl<X: Exclusions> EntityHandler<Run> for Studio<X> {
     async fn handle(
         &mut self,
         Run(steps): Run,
@@ -133,7 +149,7 @@ impl Message for List {
     type Reply = Result<Vec<String>, WorkspaceError>;
     const MANIFEST: Manifest = Manifest::new("test.FidelityList");
 }
-impl EntityHandler<List> for Studio {
+impl<X: Exclusions> EntityHandler<List> for Studio<X> {
     async fn handle(
         &mut self,
         _: List,
@@ -176,6 +192,11 @@ fn list(disk: &Path, rel: &str, out: &mut Vec<String>) {
 /// Run each batch in a decision of its own, rebuild the directory on a new
 /// activation, and check that it lists as `want`.
 fn restores(batches: &[Vec<Step>], want: &[&str]) {
+    restores_as::<Caches>(batches, want);
+}
+
+/// [`restores`], for a studio of `X`.
+fn restores_as<X: Exclusions>(batches: &[Vec<Step>], want: &[&str]) {
     for snapshot_every in [4096, 1] {
         let scratch = tempfile::tempdir().expect("tempdir");
         let sim = Simulation::new(23);
@@ -188,7 +209,7 @@ fn restores(batches: &[Vec<Step>], want: &[&str]) {
         let studios = system
             .entity_node()
             .facets_dir(scratch.path())
-            .entities::<Studio>(EntityConfig {
+            .entities::<Studio<X>>(EntityConfig {
                 idle_after: Duration::from_millis(10),
                 snapshot_every,
                 ..EntityConfig::default()
@@ -342,7 +363,7 @@ fn a_path_changes_kind_across_batches() {
 /// even where a read-only directory resists the wipe (E20, F4).
 #[test]
 fn a_rebuild_holds_nothing_uncaptured_even_under_read_only_directories() {
-    restores(
+    restores_as::<Careless>(
         &[
             vec![dir("kept", 0o755), file("kept/f", 0o644, "x"), Capture],
             vec![
@@ -364,7 +385,7 @@ fn a_rebuild_holds_nothing_uncaptured_even_under_read_only_directories() {
 #[test]
 fn a_rebuild_never_writes_through_a_link_left_behind() {
     let outside = tempfile::tempdir().expect("tempdir");
-    restores(
+    restores_as::<Careless>(
         &[
             vec![
                 dir("ro", 0o755),

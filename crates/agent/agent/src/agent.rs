@@ -48,6 +48,7 @@ use workflow::Tick;
 use workflow::Workflow;
 use workflow::WorkflowEngine;
 
+use crate::files::CallFiles;
 use crate::files::Files;
 use crate::kind::DELEGATE;
 use crate::kind::Kind;
@@ -1134,7 +1135,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
     type Event = Record;
     /// The durable workspace the sandbox runs over (entity-facets §5.1), and
     /// the alarm that brings back an agent whose activation was cut off (§4.4).
-    type Facets = (Workspace, Alarm);
+    type Facets = (Workspace<CallFiles>, Alarm);
     /// Unused: each kind is hosted under its own name (§4.1).
     const ENTITY_TYPE: &'static str = "agent.Agent";
 
