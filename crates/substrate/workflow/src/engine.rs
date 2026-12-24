@@ -47,14 +47,6 @@ fn backoff(failures: u32, jitter: u64) -> Option<Duration> {
     (base < CAP).then(|| base + Duration::from_nanos(jitter % (base / 2).as_nanos() as u64))
 }
 
-/// Where an activation stands with its orphan set (§5).
-enum Phase<K> {
-    /// The `Interrupt` members of the state the activation began with, which
-    /// the first tick resolves.
-    Classified(BTreeSet<K>),
-    Ticked,
-}
-
 struct Scope<K> {
     /// Which activation this is, carried by every outcome it launches (§5).
     activation: u64,
@@ -62,7 +54,9 @@ struct Scope<K> {
     /// Per key: consecutive unresolved settles, and when it may relaunch; `None`
     /// is at rest.
     backoff: BTreeMap<K, (u32, Option<Instant>)>,
-    phase: Phase<K>,
+    /// The orphans to interrupt (§5). The first tick claims them all, and each
+    /// stays here until it settles or leaves the desired set, as its claim does.
+    interrupts: BTreeSet<K>,
     /// The last tick's conclusion, because `can_hibernate` has no clock.
     quiescent: bool,
     /// A tick is queued behind a commit that can have added work, or behind a
@@ -72,7 +66,7 @@ struct Scope<K> {
 }
 
 impl<K: Ord + Clone> Scope<K> {
-    fn new(orphans: BTreeSet<K>) -> Self {
+    fn new(interrupts: BTreeSet<K>) -> Self {
         // A number never used before in this process. An outcome never leaves
         // its process (§3.2), so that is as far as it has to be unique, and it
         // is only ever compared for equality.
@@ -81,7 +75,7 @@ impl<K: Ord + Clone> Scope<K> {
             activation: NEXT.fetch_add(1, Ordering::Relaxed),
             claims: BTreeSet::new(),
             backoff: BTreeMap::new(),
-            phase: Phase::Classified(orphans),
+            interrupts,
             quiescent: false,
             tick_owed: false,
         }
@@ -115,13 +109,13 @@ impl<D: Workflow> WorkflowEngine<D> {
     /// commit of that record queues a tick of its own (§4.2).
     pub fn started(workflow: &D, ctx: &HookCtx<D>) {
         let engine = workflow.engine();
-        let orphans = workflow
+        let interrupts = workflow
             .pending(ctx.state())
             .into_iter()
             .filter(|p| p.on_orphan == OnOrphan::Interrupt)
             .map(|p| p.key)
             .collect();
-        *engine.lock() = Scope::new(orphans);
+        *engine.lock() = Scope::new(interrupts);
         tell(ctx, Tick);
         let scope = Arc::clone(&engine.scope);
         let (this, system) = (ctx.this(), ctx.system().clone());
@@ -142,6 +136,13 @@ impl<D: Workflow> WorkflowEngine<D> {
         scope.quiescent && !scope.tick_owed
     }
 
+    /// Whether `key` is an orphan that this activation interrupts and has not yet
+    /// settled (§5). Nothing launches for it, so a pre-tick gate opens nothing
+    /// for it either.
+    pub fn awaits_interruption(&self, key: &D::Key) -> bool {
+        self.lock().interrupts.contains(key)
+    }
+
     /// Try every key at rest again, from the start of its backoff (§4.3). New work
     /// needs no call: the commit that adds it brings a tick.
     pub fn wake(&self, ctx: &EntityCtx<D>) {
@@ -156,20 +157,20 @@ impl<D: Workflow> WorkflowEngine<D> {
     pub fn advance(workflow: &D, ctx: &EntityCtx<D>) {
         let desired = workflow.pending(ctx.state());
         let now = ctx.system().now();
-        let mut scope = workflow.engine().lock();
+        let mut guard = workflow.engine().lock();
+        let scope = &mut *guard;
 
         let live: BTreeSet<D::Key> = desired.iter().map(|p| p.key.clone()).collect();
         scope.claims.retain(|k| live.contains(k));
         scope.backoff.retain(|k, _| live.contains(k));
+        scope.interrupts.retain(|k| live.contains(k));
 
-        // An orphaned `Interrupt` is claimed, so no later tick launches it
-        // while its synthesized outcome is in the mailbox.
+        // An orphaned `Interrupt` is claimed, so no later tick launches it or
+        // interrupts it again while its synthesized outcome is in the mailbox.
         let mut interrupted = Vec::new();
-        if let Phase::Classified(orphans) = std::mem::replace(&mut scope.phase, Phase::Ticked) {
-            for key in orphans {
-                if live.contains(&key) && scope.claims.insert(key.clone()) {
-                    interrupted.push(key);
-                }
+        for key in &scope.interrupts {
+            if scope.claims.insert(key.clone()) {
+                interrupted.push(key.clone());
             }
         }
 
@@ -192,7 +193,7 @@ impl<D: Workflow> WorkflowEngine<D> {
         // all they committed.
         scope.tick_owed = false;
         let activation = scope.activation;
-        drop(scope);
+        drop(guard);
 
         // Launches run unlocked: `perform` is the consumer's code, and may reach
         // back into the engine.
@@ -279,6 +280,7 @@ impl<D: Workflow> WorkflowEngine<D> {
         let engine = workflow.engine();
         let mut scope = engine.lock();
         scope.claims.remove(&key);
+        scope.interrupts.remove(&key);
         if resolved {
             // It left the set by a commit, whose tick is on its way.
             scope.backoff.remove(&key);

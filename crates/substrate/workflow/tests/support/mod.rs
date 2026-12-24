@@ -73,6 +73,9 @@ pub struct Script {
     per_key: BTreeMap<TaskId, Outcome>,
     performed: Vec<TaskId>,
     completed: Vec<TaskId>,
+    /// The pending keys the engine said await their interruption, asked before
+    /// each tick (`None`) and as each settle begins (its key).
+    pub awaiting: Vec<(Option<TaskId>, Vec<TaskId>)>,
     pub unresolved: Unresolved,
 }
 
@@ -178,6 +181,13 @@ impl<S: EntitySystem> Fanout<S> {
             seam,
             engine: WorkflowEngine::default(),
         }
+    }
+
+    fn note_awaiting(&self, settling: Option<TaskId>, state: &FanoutState) {
+        let pending = self.pending(state).into_iter().map(|p| p.key);
+        let awaiting = pending.filter(|key| self.engine.awaits_interruption(key));
+        let awaiting = awaiting.collect();
+        lock(&self.seam).awaiting.push((settling, awaiting));
     }
 }
 
@@ -291,6 +301,7 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
         ctx: &mut EntityCtx<Self>,
     ) {
         let state = ctx.state();
+        self.note_awaiting(Some(*key), state);
         if state.silent.contains(key) {
             match read_script(&self.seam, |s| s.unresolved) {
                 Unresolved::Nothing => {}
@@ -310,6 +321,7 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
 
 impl<S: EntitySystem> EntityHandler<Tick> for Fanout<S> {
     async fn handle(&mut self, _: Tick, ctx: &mut EntityCtx<Self>) {
+        self.note_awaiting(None, ctx.state());
         WorkflowEngine::advance(self, ctx);
     }
 }

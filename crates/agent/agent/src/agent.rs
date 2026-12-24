@@ -379,9 +379,6 @@ struct Activation<S: EntitySystem> {
     tiers: BTreeSet<Tier>,
     /// The environment was lost, and no `WorkspaceReset` says so yet (§5.3).
     reset_owed: bool,
-    /// The calls this activation began with and will interrupt (§5.3): later
-    /// calls are its own. They need neither files nor sandbox.
-    orphans: BTreeSet<StepKey>,
     /// Reply-tos waiting on a run (§4.3). A resume loses them, and callers
     /// register again by re-submitting.
     subscribers: Subscribers<TurnId, ActorRef<ReplyMailbox<S>>>,
@@ -426,7 +423,6 @@ impl<S: EntitySystem> Agent<S> {
                 sandbox: Binding::default(),
                 tiers: BTreeSet::new(),
                 reset_owed: false,
-                orphans: BTreeSet::new(),
                 subscribers: Subscribers::default(),
             })),
             reclaiming: Arc::new(()),
@@ -655,7 +651,7 @@ impl<S: EntitySystem> Agent<S> {
         // An orphan that will only be interrupted executes nothing, so it waits
         // for no tier, no files and no sandbox, and an open that fails is not
         // its outcome.
-        desired.retain(|p| !act.orphans.contains(&p.key));
+        desired.retain(|p| !self.engine.awaits_interruption(&p.key));
         let wants_model = desired
             .iter()
             .any(|p| matches!(p.effect, Effect::Model { .. }));
@@ -1151,9 +1147,6 @@ impl<S: EntitySystem> Entity for Agent<S> {
 
     async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
         WorkflowEngine::started(self, ctx);
-        let interrupted = self.pending(ctx.state()).into_iter();
-        let interrupted = interrupted.filter(|p| p.on_orphan == OnOrphan::Interrupt);
-        self.lock().orphans = interrupted.map(|p| p.key).collect();
         // Off the activation path: drop the workspace chunks an earlier
         // activation orphaned, and copy the live ones to the current replicas.
         let blobs = ctx.blobs();

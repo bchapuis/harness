@@ -102,7 +102,7 @@ The consumer:
 
 ### 3.2 `WorkflowEngine`: what the consumer forwards
 
-A boundary inside one workflow entity: five operations the consumer's hooks and handlers invoke.
+A boundary inside one workflow entity: six operations the consumer's hooks and handlers invoke.
 
 | Operation | Invoked from | Does |
 |---|---|---|
@@ -110,18 +110,19 @@ A boundary inside one workflow entity: five operations the consumer's hooks and 
 | Quiescence | the hibernation check (entity §8) | answers whether the activation is quiescent (§6) |
 | Advance | the `workflow.Tick` handler, after the pre-tick gate | runs one tick (§4.2); persists nothing |
 | Accept an outcome | the `workflow.Settled` handler | discards a straggler or a foreign outcome, or runs the consumer's settle (§5) |
+| Awaits interruption | the pre-tick gate | answers whether a key is an orphan that this activation interrupts and has not yet settled (§5) |
 | Wake | a handler of the consumer's own that has a reason to try again what is at rest | clears the backoff of every key at rest and queues a tick (§4.3) |
 
-Each operation but Quiescence reads committed state or the entity's address from the context of the hook or handler that invokes it. Accept an outcome also takes the command.
+Quiescence and Awaits interruption answer from the engine's own state, the second for the key it takes. Each other operation reads committed state or the entity's address from the context of the hook or handler that invokes it, and Accept an outcome also takes the command.
 
 The consumer:
 
-- MUST invoke each operation but Wake from the place the table names, subject to its pre-tick gate. It MAY invoke Wake; work that a commit adds needs none.
+- MUST invoke Activate, Quiescence, Advance, and Accept an outcome from the place the table names, subject to its pre-tick gate. It MAY invoke Awaits interruption and Wake; work that a commit adds needs no Wake.
 - MUST NOT commit in its `workflow.Tick` handler on every tick: each commit brings the next.
 - MUST answer its hibernation check with Quiescence conjoined with any condition of its own: it MAY narrow the answer and MUST NOT widen it (§6).
 - MUST NOT admit `workflow.Tick` or `workflow.Settled` from the network (entity §5.2).
 
-A consumer whose launches depend on activation state no fold expresses MUST resolve that state in its pre-tick gate, never inside a launch. While the gate journals records, the handler MUST persist them without invoking Advance; the tick their commit brings re-enters the gate. While the gate waits on an open in flight, the handler MUST NOT invoke Advance; the open's completion re-enters the cycle.
+A consumer whose launches depend on activation state no fold expresses MUST resolve that state in its pre-tick gate, never inside a launch. While the gate journals records, the handler MUST persist them without invoking Advance; the tick their commit brings re-enters the gate. While the gate waits on an open in flight, the handler MUST NOT invoke Advance; the open's completion re-enters the cycle. A key that awaits its interruption launches nothing, so the gate need not wait on a resource for it.
 
 The engine MUST meet the deterministic profile (actor §10), its backoff delays included.
 
@@ -153,7 +154,7 @@ An outcome belongs to the activation that launched its effect. The engine MUST d
 
 The engine MUST hand every other outcome to the consumer's settle.
 
-The engine MUST resolve every member of the orphan set exactly once, by its declared policy (§3.1). An `Interrupt` resolution MUST reach the consumer's settle as an ordinary `workflow.Settled` command, and its key stays claimed until then.
+The engine MUST resolve every member of the orphan set exactly once, by its declared policy (§3.1). An `Interrupt` resolution MUST reach the consumer's settle as an ordinary `workflow.Settled` command, and its key stays claimed until then. The engine MUST answer that such a key awaits its interruption (§3.2) from the start of the activation until that settle has ended or the key has left the desired set.
 
 ## 6. Quiescence and hibernation
 

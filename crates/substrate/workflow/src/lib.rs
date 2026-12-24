@@ -7,7 +7,9 @@
 //! [`WorkflowEngine::advance`] from its [`Tick`] handler, and
 //! [`WorkflowEngine::settled`] from its [`Settled`] handler. Its other handlers
 //! only persist: each commit re-enters the cycle by itself. One that wants
-//! the work at rest tried again calls [`WorkflowEngine::wake`].
+//! the work at rest tried again calls [`WorkflowEngine::wake`], and one whose
+//! launches need a resource asks [`WorkflowEngine::awaits_interruption`] which
+//! keys will not launch.
 //! [`Binding`] and [`Subscribers`] are components it keeps in activation state.
 //! The crate adds no journal, fence, or resume protocol: every record is the
 //! consumer's, and everything the engine holds is ephemeral.
