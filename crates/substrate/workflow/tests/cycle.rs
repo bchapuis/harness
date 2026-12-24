@@ -316,6 +316,70 @@ fn an_outcome_of_an_ended_activation_is_dropped_by_the_next() {
 }
 
 #[test]
+fn an_orphan_awaits_its_interruption_until_it_is_settled() {
+    // §5, §3.2: from the gate of the first tick until its settle, past the tick
+    // that claimed it. Task 2's settle leaves it pending, so it launches after
+    // its backoff like any other key, and is not interrupted twice (W6).
+    let (sim, recorder, script, fanouts) = setup(83, Duration::from_secs(300));
+    with_script(&script, |s| (0..3).for_each(|k| s.set(k, Outcome::Hang)));
+    let tasks = vec![task(0), interrupting_task(1), interrupting_task(2)];
+    let silent = vec![2];
+    ask(&sim, &fanouts, "job/9", Request { tasks, silent });
+    sim.run_for(Duration::from_secs(2));
+    let before = read_script(&script, |s| s.awaiting.clone());
+    assert!(before.iter().all(|(_, keys)| keys.is_empty()), "no orphan");
+
+    with_script(&script, |s| (0..3).for_each(|k| s.set(k, answer_now())));
+    crash(&sim, &fanouts, "job/9");
+    sim.run_for(SETTLE);
+    let awaiting = read_script(&script, |s| s.awaiting[before.len()..].to_vec());
+    assert_eq!(awaiting[0], (None, vec![1, 2]), "before the first tick");
+    let mut left = vec![1, 2];
+    let mut interrupted = Vec::new();
+    for (settling, keys) in awaiting {
+        assert_eq!(keys, left);
+        if let Some(key) = settling
+            && left.contains(&key)
+        {
+            left.retain(|k| *k != key);
+            interrupted.push(key.to_string());
+        }
+    }
+    assert!(left.is_empty(), "both were settled");
+    assert_eq!(
+        keys(&recorder.events(), "interrupted", None).len(),
+        interrupted.len(),
+        "each once"
+    );
+    let runs = read_script(&script, |s| [1, 2].map(|k| s.runs(k)));
+    assert_eq!(runs, [1, 5], "task 2 to its cap, the interruption counted");
+    assert_grammar(recorder.events());
+}
+
+#[test]
+fn an_orphan_that_leaves_the_set_before_the_first_tick_is_not_interrupted() {
+    // §5: the message that activates the entity is handled before its first tick.
+    let (sim, recorder, script, fanouts) = setup(89, Duration::from_secs(300));
+    with_script(&script, |s| s.set(0, Outcome::Hang));
+    ask(
+        &sim,
+        &fanouts,
+        "job/10",
+        request(vec![interrupting_task(0)]),
+    );
+    sim.run_for(Duration::from_secs(2));
+    let entity = fanouts.entity("job/10");
+    let crashed = sim.block_on(async move { entity.ask(Crash).await });
+    assert!(crashed.is_err(), "the handler panicked");
+    ask(&sim, &fanouts, "job/10", Retract(0));
+    sim.run_for(SETTLE);
+    assert!(keys(&recorder.events(), "interrupted", None).is_empty());
+    let last = read_script(&script, |s| s.awaiting.last().cloned());
+    assert_eq!(last, Some((None, vec![])));
+    assert_grammar(recorder.events());
+}
+
+#[test]
 fn a_panic_in_the_call_to_perform_is_the_handlers_and_the_next_activation_relaunches() {
     // §3.1.
     let (sim, _, script, fanouts) = setup(61, Duration::from_secs(300));

@@ -417,7 +417,7 @@ Every node MUST agree on these manifests.
 
 ### 9.4 Event kinds
 
-The runtime emits these as application events on the actor event stream (actor §3.6). The first four are emitted by the activation that commits the record they announce, only after that commit, so a resume emits none of them again.
+The runtime emits these as application events on the actor event stream (actor §3.6). Each of the first four announces a record. The activation that commits the record MUST emit its event only after that commit, and before it handles another message. A resume emits none of them again, so a node that crashes between the commit and the event leaves the record unannounced.
 
 | Kind | Emitted when |
 |---|---|

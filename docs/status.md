@@ -76,7 +76,6 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 - **Alarm-driven ticks:** the engine arms no alarm of its own (entity-facets §5.4), so a key at rest waits for its consumer to wake it (workflow §4.3). The agent does from its alarm (agent §4.4).
 - **Effect priority and bounds:** the desired set launches in full, with no priority and no bound on effects in flight; a consumer with one scarce resource bounds its own effects.
-- **Post-commit staging:** the agent holds the events a commit owes (agent §9.4) until the tick after it, so an activation that ends between the two leaves them unannounced. Its handlers could emit them as their persist returns, as the engine does (workflow §9.2).
 - **Not built:** a linear step, sleep, and retry surface over the cycle, so a consumer writes the re-entrant form; any rule for effects aimed at another entity, which are ordinary effects.
 
 ## 10. Machine host
